@@ -5,6 +5,7 @@ const rl = @import("raylib");
 const config = @import("config.zig");
 const controls = @import("controls.zig");
 const Tilemap = @import("tilemap.zig").Tilemap;
+const UpgradeSet = @import("upgrades.zig").UpgradeSet;
 
 const FRAME_W: f32 = 166.0; // 1000px sheet / 6 columns
 const FRAME_H: f32 = 200.0; // content height per frame row
@@ -82,6 +83,7 @@ pub const Player = struct {
     score: i32,
     health: i32,
     invincible_timer: f32,
+    upgrades: UpgradeSet, // abilities installed this run; kept across deaths and levels
 
     // Spawn point (tile coordinates) — updated per level so respawn returns here
     spawn_tile_x: i32,
@@ -111,6 +113,7 @@ pub const Player = struct {
             .score = 0,
             .health = 3,
             .invincible_timer = 0,
+            .upgrades = .{},
             .spawn_tile_x = config.SPAWN_TILE_X,
             .spawn_tile_y = config.SPAWN_TILE_Y,
         };

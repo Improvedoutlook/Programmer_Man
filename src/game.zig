@@ -16,6 +16,7 @@ const MovingPlatformManager = @import("platform.zig").MovingPlatformManager;
 const audio = @import("audio.zig");
 const touch = @import("touch.zig");
 const serverroom = @import("serverroom.zig");
+const Upgrade = @import("upgrades.zig").Upgrade;
 
 // Web only: the custom shell's "Click to Start" button sets window.Module.pmStarted
 // (see web/shell.html). raylib only sees input that lands on the <canvas>, so a
@@ -413,12 +414,14 @@ pub const Game = struct {
         }
 
         // Reset player and position at the level's spawn point
-        // Preserve score and lives across level transitions
+        // Preserve score, lives, and upgrades across level transitions
         const saved_score = self.player.score;
         const saved_lives = self.player.lives;
+        const saved_upgrades = self.player.upgrades;
         self.player = Player.init();
         self.player.score = saved_score;
         self.player.lives = saved_lives;
+        self.player.upgrades = saved_upgrades;
         self.player.spawn_tile_x = spawn_x;
         self.player.spawn_tile_y = spawn_y;
         self.player.x = @as(f32, @floatFromInt(spawn_x * config.TILE_SIZE)) + config.PLAYER_WIDTH / 2;
@@ -547,6 +550,17 @@ pub const Game = struct {
             self.credits_scroll = 0;
             self.game_complete = true;
             self.state = .credits;
+        }
+
+        // DEBUG (remove in PRD_DiskUpgrades.md Phase 6): F9 grants every upgrade,
+        // F10 skips to the next level.
+        if (self.state == .playing) {
+            if (rl.isKeyPressed(.f9)) {
+                for (std.enums.values(Upgrade)) |upgrade| self.player.upgrades.add(upgrade);
+            }
+            if (rl.isKeyPressed(.f10) and self.current_level + 1 < Self.MAX_LEVELS) {
+                self.loadLevel(self.current_level + 1);
+            }
         }
 
         // Decay any active power-stomp screen shake. Done here (not in
@@ -755,15 +769,22 @@ pub const Game = struct {
         );
     }
 
+    /// Forget everything earned this run. loadLevel carries these across level
+    /// changes, so a new run has to clear them explicitly.
+    fn resetRun(self: *Self) void {
+        self.player.lives = config.INITIAL_LIVES;
+        self.player.score = 0;
+        self.player.upgrades = .{};
+    }
+
     fn updateGameOver(self: *Self, input: controls.FrameInput) void {
         if (input.restart_pressed or touch.anyTapPressed()) {
             // Stop game over music before restarting
             if (self.game_over_music) |*game_over_music| {
                 game_over_music.stop();
             }
-            // Full reset: go back to level 1 with fresh lives and score
-            self.player.lives = config.INITIAL_LIVES;
-            self.player.score = 0;
+            // Full reset: go back to level 1 with fresh lives, score, and upgrades
+            self.resetRun();
             self.loadLevel(0);
         }
     }
@@ -822,8 +843,7 @@ pub const Game = struct {
             self.game_complete = false;
             self.credits_scroll = 0;
             self.current_level = 0;
-            self.player.score = 0;
-            self.player.lives = config.INITIAL_LIVES;
+            self.resetRun();
             self.state = .opening;
             if (self.opening_music) |*opening_music| {
                 opening_music.play();

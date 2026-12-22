@@ -185,3 +185,11 @@ test "calculateScale preserves aspect ratio" {
     try std.testing.expect(calculateScale(800, 600, 1600, 900) == 1.5);
     try std.testing.expect(calculateScale(800, 600, 1200, 1200) == 1.5);
 }
+
+// Zig only runs tests from files the test root references, so every module that
+// contains tests has to be listed here or `zig build test` silently skips them.
+test {
+    _ = @import("controls.zig");
+    _ = @import("game.zig");
+    _ = @import("upgrades.zig");
+}

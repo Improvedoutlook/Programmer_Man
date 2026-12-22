@@ -4,7 +4,8 @@
         "kinds": "bug (red, 1 stomp, 100 pts) or beetle (green, 2 stomps, 200 pts)",
         "ai_types": "walker (default), jumper (intermittent jumping; beetles jump higher), charger (telegraphs then dashes at the player)",
         "moving_platforms": "axis horizontal|vertical, distance in tiles, speed in tiles/sec, phase 0..1",
-        "server_door": "1x2-tile Server Room door; top-left tile coords; base must rest on a platform"
+        "server_door": "1x2-tile Server Room door; top-left tile coords; base must rest on a platform",
+        "disk": "optional floppy disk; x/y is the tile it occupies, so its platform is at y + 1; upgrade is high_jump, extra_hp, hack or double_jump; needs a server_door"
     },
     "name": "Silicon Ascent",
     "description": "Level 4 - Climb the heatsink tower. Ride the buses up to the summit terminal.",
@@ -13,6 +14,7 @@
     "spawn": { "x": 5, "y": 148 },
     "terminal": { "x": 30, "y": 4 },
     "server_door": { "x": 17, "y": 64 },
+    "disk": { "x": 57, "y": 147, "upgrade": "double_jump" },
     "music": "transmission",
     "ground": {
         "y": 148,

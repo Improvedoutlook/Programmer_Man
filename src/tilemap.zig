@@ -3,6 +3,7 @@
 const std = @import("std");
 const rl = @import("raylib");
 const config = @import("config.zig");
+const upgrades = @import("upgrades.zig");
 
 pub const TileType = enum(u8) {
     empty = 0,
@@ -770,6 +771,7 @@ const JsonMovingPlatform = struct {
     speed: f32 = 1.0,
     phase: f32 = 0.0,
 };
+const JsonDisk = struct { x: i32, y: i32, upgrade: []const u8 };
 const JsonLevelSchema = struct {
     name: []const u8,
     description: []const u8,
@@ -786,6 +788,8 @@ const JsonLevelSchema = struct {
     // Optional — top-left tile coords of the Server Room door (1x2 tiles).
     // Levels without it default to null and auto-optimize at load.
     server_door: ?JsonCoord = null,
+    // Optional - the upgrade disk hidden in this level.
+    disk: ?JsonDisk = null,
 };
 
 pub const MAX_SPAWN_ENTRIES: usize = 48;
@@ -831,6 +835,12 @@ pub const MovingPlatformSpawn = struct {
     phase: f32,
 };
 
+pub const DiskSpawn = struct {
+    tile_x: i32,
+    tile_y: i32,
+    upgrade: upgrades.Upgrade,
+};
+
 pub const LevelData = struct {
     player_spawn_x: i32,
     player_spawn_y: i32,
@@ -845,6 +855,7 @@ pub const LevelData = struct {
     server_door_x: i32,
     server_door_y: i32,
     has_server_door: bool,
+    disk: ?DiskSpawn,
 };
 
 fn jsonAiType(name: []const u8) AiType {
@@ -882,7 +893,12 @@ pub fn loadLevelFromJson(tilemap: *Tilemap, path: []const u8) !LevelData {
     const alloc = fba.allocator();
 
     const json_bytes = try file.readToEndAlloc(alloc, 128 * 1024);
+    return parseLevelJson(tilemap, alloc, json_bytes);
+}
 
+/// The file-free half of loadLevelFromJson. `alloc` only backs the parse tree;
+/// nothing in the returned LevelData points into it.
+fn parseLevelJson(tilemap: *Tilemap, alloc: std.mem.Allocator, json_bytes: []const u8) !LevelData {
     var parsed = try std.json.parseFromSlice(
         JsonLevelSchema,
         alloc,
@@ -926,6 +942,7 @@ pub fn loadLevelFromJson(tilemap: *Tilemap, path: []const u8) !LevelData {
         .server_door_x = 0,
         .server_door_y = 0,
         .has_server_door = false,
+        .disk = null,
     };
 
     // Optional Server Room door
@@ -933,6 +950,16 @@ pub fn loadLevelFromJson(tilemap: *Tilemap, path: []const u8) !LevelData {
         result.server_door_x = door.x;
         result.server_door_y = door.y;
         result.has_server_door = true;
+    }
+
+    // Optional upgrade disk. An unknown upgrade name means no disk, and so does a
+    // missing Server Room, because there would be nowhere to install it.
+    if (level.disk) |disk| {
+        if (result.has_server_door) {
+            if (upgrades.fromName(disk.upgrade)) |upgrade| {
+                result.disk = .{ .tile_x = disk.x, .tile_y = disk.y, .upgrade = upgrade };
+            }
+        }
     }
 
     // Collect bug spawns
@@ -1058,5 +1085,54 @@ fn clearHorizontal(tilemap: *Tilemap, x1: i32, x2: i32, y: i32) void {
     var x = x1;
     while (x < x2) : (x += 1) {
         tilemap.setTile(x, y, .empty);
+    }
+}
+
+/// Parse a minimal level with `extra` spliced in as additional fields.
+fn testLevelDisk(comptime extra: []const u8) !?DiskSpawn {
+    const json =
+        \\{ "name": "t", "description": "t", "width": 50, "height": 37,
+        \\  "spawn": { "x": 3, "y": 35 }, "terminal": { "x": 6, "y": 28 },
+        \\  "ground": { "y": 35, "segments": [{ "x1": 0, "x2": 50 }] },
+        \\  "platforms": [], "decorations": [], "bugs": []
+    ++ extra ++ "}";
+    var tilemap = Tilemap.initDefault();
+    const data = try parseLevelJson(&tilemap, std.testing.allocator, json);
+    // Whatever happens to the disk, the rest of the level must have loaded.
+    try std.testing.expect(tilemap.isSolid(10, 35));
+    return data.disk;
+}
+
+test "level disk parses, and anything unusable means no disk" {
+    const door = ", \"server_door\": { \"x\": 5, \"y\": 33 }";
+    const disk = ", \"disk\": { \"x\": 11, \"y\": 19, \"upgrade\": \"hack\" }";
+    const no_disk: ?DiskSpawn = null;
+
+    try std.testing.expectEqual(
+        @as(?DiskSpawn, .{ .tile_x = 11, .tile_y = 19, .upgrade = .hack }),
+        try testLevelDisk(door ++ disk),
+    );
+    try std.testing.expectEqual(no_disk, try testLevelDisk(door));
+    try std.testing.expectEqual(no_disk, try testLevelDisk(disk)); // no server_door
+    try std.testing.expectEqual(
+        no_disk,
+        try testLevelDisk(door ++ ", \"disk\": { \"x\": 11, \"y\": 19, \"upgrade\": \"coffee\" }"),
+    );
+}
+
+test "every shipped level has its disk resting on a platform" {
+    const expected = [_]struct { path: []const u8, upgrade: upgrades.Upgrade }{
+        .{ .path = "assets/data/level1.json", .upgrade = .high_jump },
+        .{ .path = "assets/data/level2.json", .upgrade = .extra_hp },
+        .{ .path = "assets/data/level3.json", .upgrade = .hack },
+        .{ .path = "assets/data/level4.json", .upgrade = .double_jump },
+    };
+    for (expected) |level| {
+        var tilemap = Tilemap.initDefault();
+        const data = try loadLevelFromJson(&tilemap, level.path);
+        const disk = data.disk orelse return error.MissingDisk;
+        try std.testing.expectEqual(level.upgrade, disk.upgrade);
+        try std.testing.expect(!tilemap.isSolid(disk.tile_x, disk.tile_y));
+        try std.testing.expect(tilemap.isSolid(disk.tile_x, disk.tile_y + 1));
     }
 }

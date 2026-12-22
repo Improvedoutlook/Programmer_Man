@@ -27,6 +27,10 @@ var sfx_loaded: bool = false;
 var pow_sound: rl.Sound = undefined;
 var pow_loaded: bool = false;
 
+// Upgrade disk pickup jingle, also synthesized (see generateDiskPickupWave).
+var disk_pickup_sound: rl.Sound = undefined;
+var disk_pickup_loaded: bool = false;
+
 const sfx_paths = [SFX_COUNT][:0]const u8{
     "assets/audio/jump.wav",
     "assets/audio/pounce.wav",
@@ -49,6 +53,11 @@ pub fn loadSfx() void {
     pow_sound = rl.loadSoundFromWave(pow_wave);
     rl.unloadWave(pow_wave);
     pow_loaded = true;
+
+    const disk_wave = generateDiskPickupWave();
+    disk_pickup_sound = rl.loadSoundFromWave(disk_wave);
+    rl.unloadWave(disk_wave);
+    disk_pickup_loaded = true;
 
     sfx_loaded = true;
 }
@@ -129,6 +138,58 @@ fn generatePowWave() rl.Wave {
     return wave;
 }
 
+/// Play the rising jingle for grabbing an upgrade disk. `volume` is 0.0 to 1.0.
+pub fn playDiskPickup(volume: f32) void {
+    if (!disk_pickup_loaded) return;
+    if (disk_pickup_sound.frameCount == 0) return;
+    rl.setSoundVolume(disk_pickup_sound, volume);
+    rl.playSound(disk_pickup_sound);
+}
+
+/// Build a quick rising C major arpeggio in a square-wave chiptune voice. The
+/// last note rings longer than the others. Same format as generatePowWave.
+fn generateDiskPickupWave() rl.Wave {
+    const sample_rate: u32 = 22050;
+    const sr_f: f32 = @floatFromInt(sample_rate);
+    const notes = [_]f32{ 523.25, 659.25, 783.99, 1046.50 }; // C5 E5 G5 C6
+    const note_time: f32 = 0.06; // seconds before the next note starts
+    const duration: f32 = 0.42;
+    const frame_count: u32 = @intFromFloat(sr_f * duration);
+
+    var wave = rl.Wave{
+        .frameCount = frame_count,
+        .sampleRate = sample_rate,
+        .sampleSize = 16,
+        .channels = 1,
+        .data = undefined,
+    };
+
+    const data_size = frame_count * @sizeOf(i16);
+    wave.data = @ptrCast(rl.memAlloc(@intCast(data_size)));
+    const samples: [*]i16 = @ptrCast(@alignCast(wave.data));
+
+    var phase: f32 = 0; // in cycles, kept in 0..1
+
+    var i: u32 = 0;
+    while (i < frame_count) : (i += 1) {
+        const t: f32 = @as(f32, @floatFromInt(i)) / sr_f;
+        const note: usize = @min(@as(usize, @intFromFloat(t / note_time)), notes.len - 1);
+        const note_t: f32 = t - @as(f32, @floatFromInt(note)) * note_time;
+
+        phase = @mod(phase + notes[note] / sr_f, 1.0);
+        const square: f32 = if (phase < 0.5) 1.0 else -1.0;
+
+        // Short attack avoids a click; the fade-out reaches zero at the very end.
+        const attack: f32 = @min(note_t / 0.003, 1.0);
+        const decay: f32 = @exp(-note_t * 9.0);
+        const fade: f32 = @min((duration - t) / 0.05, 1.0);
+
+        samples[i] = @intFromFloat(square * attack * decay * fade * 12000.0);
+    }
+
+    return wave;
+}
+
 /// Play a sound effect with the given volume (0.0 to 1.0).
 pub fn playSfx(sfx: SfxType, volume: f32) void {
     if (!sfx_loaded) return;
@@ -156,6 +217,11 @@ pub fn unloadSfx() void {
         rl.unloadSound(pow_sound);
     }
     pow_loaded = false;
+
+    if (disk_pickup_loaded and disk_pickup_sound.frameCount > 0) {
+        rl.unloadSound(disk_pickup_sound);
+    }
+    disk_pickup_loaded = false;
 
     sfx_loaded = false;
 }

@@ -3,7 +3,8 @@
         "tile_types": "solid, chip, capacitor, trace — see tilemap.zig TileType enum",
         "kinds": "bug (red, 1 stomp, 100 pts) or beetle (green, 2 stomps, 200 pts)",
         "ai_types": "walker (default), jumper (beetles jump higher), charger (telegraphs then dashes at the player)",
-        "server_door": "1x2-tile Server Room door; top-left tile coords; base must rest on a platform"
+        "server_door": "1x2-tile Server Room door; top-left tile coords; base must rest on a platform",
+        "disk": "optional floppy disk; x/y is the tile it occupies, so its platform is at y + 1; upgrade is high_jump, extra_hp, hack or double_jump; needs a server_door"
     },
     "name": "Circuit Board Alpha",
     "description": "The first level - navigate the motherboard and squash the bugs!",
@@ -12,6 +13,7 @@
     "spawn": { "x": 3, "y": 35 },
     "terminal": { "x": 6, "y": 28 },
     "server_door": { "x": 56, "y": 30 },
+    "disk": { "x": 11, "y": 19, "upgrade": "high_jump" },
     "ground": {
         "y": 35,
         "segments": [

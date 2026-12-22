@@ -92,6 +92,14 @@ pub const Camera = struct {
     }
 };
 
+/// The level's upgrade disk. Position is the tile it occupies while in the world.
+const Disk = struct {
+    x: i32,
+    y: i32,
+    upgrade: Upgrade,
+    state: enum { in_world, carried, installed },
+};
+
 /// A single line of scrolling credits text.
 const CreditLine = struct {
     text: [:0]const u8,
@@ -185,6 +193,11 @@ pub const Game = struct {
     /// Top-left tile coords of the Server Room door, or null if this level has
     /// none. When null the level auto-optimizes at load so it stays completable.
     server_door_pos: ?struct { x: i32, y: i32 },
+    /// This level's upgrade disk, or null if it has none.
+    disk: ?Disk,
+    /// Temporary message shown by showToast while toast_timer is positive.
+    toast_buf: [96:0]u8,
+    toast_timer: f32,
     /// The active Server Room scene, or null when the player is not inside one.
     /// The level world freezes (its updatePlaying stops running) while set.
     server_room: ?serverroom.ServerRoom,
@@ -242,6 +255,9 @@ pub const Game = struct {
             .all_bugs_defeated = false,
             .terminal_pos = null,
             .server_door_pos = null,
+            .disk = null,
+            .toast_buf = std.mem.zeroes([96:0]u8),
+            .toast_timer = 0,
             .server_room = null,
             .player_texture = player_texture,
             .game_complete = false,
@@ -339,6 +355,10 @@ pub const Game = struct {
         // Reset Server Room door (set from level data below when present)
         self.server_door_pos = null;
         self.server_room = null;
+
+        // Drop the old level's disk (set from level data below when present)
+        self.disk = null;
+        self.toast_timer = 0;
 
         // Player spawn defaults (overridden by JSON data when available)
         var spawn_x: i32 = config.SPAWN_TILE_X;
@@ -476,6 +496,9 @@ pub const Game = struct {
         if (level_data.has_server_door) {
             self.server_door_pos = .{ .x = level_data.server_door_x, .y = level_data.server_door_y };
         }
+        if (level_data.disk) |disk| {
+            self.disk = .{ .x = disk.tile_x, .y = disk.tile_y, .upgrade = disk.upgrade, .state = .in_world };
+        }
         spawn_x.* = level_data.player_spawn_x;
         spawn_y.* = level_data.player_spawn_y;
     }
@@ -570,6 +593,9 @@ pub const Game = struct {
             self.shake_timer -= dt;
             if (self.shake_timer < 0) self.shake_timer = 0;
         }
+
+        // Toasts keep expiring in the Server Room, but wait out a pause.
+        if (self.toast_timer > 0 and self.state != .paused) self.toast_timer -= dt;
 
         self.tilemap.updateBackground(dt);
         const input = controls.poll();
@@ -666,6 +692,8 @@ pub const Game = struct {
         // Land the player on / carry the player with any ridden moving platform
         self.moving_platforms.resolvePlayer(&self.player);
 
+        self.updateDiskPickup();
+
         // Update enemies
         // Chargers need the player's position to decide when to lock on.
         self.bugs.update(dt, &self.tilemap, self.player.x, self.player.y);
@@ -749,6 +777,33 @@ pub const Game = struct {
                 }
             }
         }
+    }
+
+    /// Pick up the level's disk when the player touches it.
+    fn updateDiskPickup(self: *Self) void {
+        if (self.disk) |*disk| {
+            if (disk.state != .in_world) return;
+
+            const tile_size: f32 = @floatFromInt(config.TILE_SIZE);
+            const disk_rect = rl.Rectangle{
+                .x = @floatFromInt(disk.x * config.TILE_SIZE),
+                .y = @floatFromInt(disk.y * config.TILE_SIZE),
+                .width = tile_size,
+                .height = tile_size,
+            };
+            if (!rl.checkCollisionRecs(self.player.getRect(), disk_rect)) return;
+
+            disk.state = .carried;
+            self.player.addScore(config.DISK_PICKUP_POINTS);
+            audio.playDiskPickup(config.SFX_VOLUME);
+            self.showToast("Got {s}! Take it to the Server Room", .{disk.upgrade.fileName()});
+        }
+    }
+
+    /// Show a short message for TOAST_DURATION seconds, replacing any current one.
+    fn showToast(self: *Self, comptime fmt: []const u8, args: anytype) void {
+        _ = std.fmt.bufPrintZ(&self.toast_buf, fmt, args) catch return;
+        self.toast_timer = config.TOAST_DURATION;
     }
 
     fn updatePaused(self: *Self, dt: f32, input: controls.FrameInput) void {
@@ -933,6 +988,9 @@ pub const Game = struct {
             // Render Server Room door
             self.renderServerDoor();
 
+            // Render the upgrade disk waiting to be found
+            self.renderDiskInWorld();
+
             // Render moving platforms (after tilemap, before bugs/player)
             self.moving_platforms.render();
 
@@ -950,6 +1008,9 @@ pub const Game = struct {
                 const rect = self.player.getRect();
                 rl.drawRectangleRec(rect, config.PLAYER_COLOR);
             }
+
+            // Render the carried disk above the player's head
+            self.renderCarriedDisk();
         }
         self.camera.rl_camera.end();
         // Restore the un-jittered offset for the next frame's follow/clamp logic.
@@ -975,6 +1036,10 @@ pub const Game = struct {
         // (suppressed once the system has been optimized).
         if (self.state == .playing and self.playerAtServerDoor()) {
             self.renderServerDoorHint();
+        }
+
+        if (self.state == .playing and self.toast_timer > 0) {
+            self.renderHintBox(std.mem.sliceTo(&self.toast_buf, 0), 155);
         }
 
         // Render state-specific overlays
@@ -1271,6 +1336,62 @@ pub const Game = struct {
         rl.drawText(hint, hint_x, hint_y, 18, config.HUD_COLOR);
     }
 
+    fn renderDiskInWorld(self: *const Self) void {
+        const disk = self.disk orelse return;
+        if (disk.state != .in_world) return;
+
+        const time = self.tilemap.background_time;
+        const half_tile: f32 = @as(f32, @floatFromInt(config.TILE_SIZE)) / 2.0;
+        // Rests a little above the tile's center so the bob clears the platform.
+        const cx = @as(f32, @floatFromInt(disk.x * config.TILE_SIZE)) + half_tile;
+        const cy = @as(f32, @floatFromInt(disk.y * config.TILE_SIZE)) + half_tile - 3.0 +
+            @sin(time * 3.0) * config.DISK_BOB_HEIGHT;
+
+        // Soft pulsing glow: stacked translucent circles, brightest in the middle.
+        const pulse = 0.5 + 0.5 * @sin(time * 4.0);
+        var glow = config.upgradeColor(disk.upgrade);
+        glow.a = @intFromFloat(18.0 + 22.0 * pulse);
+        for ([_]f32{ 20, 15, 11 }) |radius| {
+            rl.drawCircleV(.{ .x = cx, .y = cy }, radius + 2.0 * pulse, glow);
+        }
+
+        drawFloppy(cx, cy, 1.0, disk.upgrade);
+    }
+
+    fn renderCarriedDisk(self: *const Self) void {
+        const disk = self.disk orelse return;
+        if (disk.state != .carried) return;
+
+        const bob = @sin(self.tilemap.background_time * 3.0);
+        drawFloppy(self.player.x, self.player.y - config.PLAYER_HEIGHT - 9.0 + bob, config.DISK_CARRIED_SCALE, disk.upgrade);
+    }
+
+    /// Draw a floppy disk centered on (cx, cy). It is 14x14 at scale 1.
+    fn drawFloppy(cx: f32, cy: f32, scale: f32, upgrade: Upgrade) void {
+        const Part = struct { x: f32, y: f32, w: f32, h: f32, color: rl.Color };
+        const outline = rl.Color{ .r = 15, .g = 18, .b = 24, .a = 255 };
+        const metal = rl.Color{ .r = 200, .g = 205, .b = 215, .a = 255 };
+        const label = rl.Color{ .r = 245, .g = 245, .b = 235, .a = 255 };
+        const accent = config.upgradeColor(upgrade);
+
+        const parts = [_]Part{
+            .{ .x = 0, .y = 0, .w = 14, .h = 14, .color = outline },
+            .{ .x = 1, .y = 1, .w = 12, .h = 12, .color = accent },
+            .{ .x = 4, .y = 1, .w = 6, .h = 4, .color = metal }, // shutter
+            .{ .x = 7, .y = 2, .w = 2, .h = 2, .color = outline }, // shutter window
+            .{ .x = 3, .y = 7, .w = 8, .h = 6, .color = label },
+            .{ .x = 4, .y = 9, .w = 6, .h = 1, .color = accent }, // label text
+        };
+        for (parts) |part| {
+            rl.drawRectangleRec(.{
+                .x = cx + (part.x - 7.0) * scale,
+                .y = cy + (part.y - 7.0) * scale,
+                .width = part.w * scale,
+                .height = part.h * scale,
+            }, part.color);
+        }
+    }
+
     fn renderTerminal(self: *Self) void {
         if (self.terminal_pos) |term| {
             const px = term.x * config.TILE_SIZE;
@@ -1301,8 +1422,8 @@ pub const Game = struct {
         }
     }
 
-    /// Compact two-item task checklist under the HUD: bugs remaining and system
-    /// state. Each item turns HUD-green when done, dim grey while outstanding.
+    /// Compact task checklist under the HUD: bugs remaining and system state, then
+    /// the optional disk on its own line if this level has one. Each item turns HUD-green when done, dim grey while outstanding.
     /// ASCII only — the default font has no check glyph, so "OK"/"--" stand in.
     fn renderTaskStatus(self: *Self) void {
         const status_y: i32 = 105;
@@ -1324,6 +1445,16 @@ pub const Game = struct {
         const sys_text = if (self.tilemap.system_optimized) "SYS [OK]" else "SYS [ERR]";
         const sys_color = if (self.tilemap.system_optimized) config.HUD_COLOR else pending;
         rl.drawText(sys_text, sys_x, status_y, 16, sys_color);
+
+        // Disk, on the next line: the row above already runs under the hint box.
+        if (self.disk) |disk| {
+            const disk_y: i32 = 123;
+            switch (disk.state) {
+                .in_world => rl.drawText("DISK [FIND]", 10, disk_y, 16, pending),
+                .carried => rl.drawText("DISK [HELD]", 10, disk_y, 16, config.upgradeColor(disk.upgrade)),
+                .installed => rl.drawText("DISK [OK]", 10, disk_y, 16, config.HUD_COLOR),
+            }
+        }
     }
 
     /// Adaptive objective hint. Points at whichever task is still outstanding —
@@ -1332,25 +1463,25 @@ pub const Game = struct {
     fn renderObjectiveHint(self: *Self) void {
         const bugs_done = self.all_bugs_defeated;
         const system_done = self.tilemap.system_optimized;
+        const objective_hint_y: i32 = 90;
 
         if (bugs_done and !system_done) {
-            self.renderHintBox("Bugs squashed! Update the system in the Server Room");
+            self.renderHintBox("Bugs squashed! Update the system in the Server Room", objective_hint_y);
         } else if (system_done and !bugs_done) {
-            self.renderHintBox("System updated! Squash the remaining bugs");
+            self.renderHintBox("System updated! Squash the remaining bugs", objective_hint_y);
         } else if (bugs_done and system_done) {
             var hint_buf: [128]u8 = undefined;
             const submit_prompt = controls.getActionPrompt(.submit, self.has_gamepad);
             const hint = std.fmt.bufPrintZ(&hint_buf, "All tasks complete! Submit your PR at the terminal — press {s}", .{submit_prompt}) catch "All tasks complete! Submit your PR at the terminal";
-            self.renderHintBox(hint);
+            self.renderHintBox(hint, objective_hint_y);
         }
         // Neither done → no hint (unchanged early-game silence).
     }
 
-    /// Draw a centered hint string near the top of the screen inside a dark
-    /// padded box sized to the text. Shared by every screen-space hint.
-    fn renderHintBox(self: *Self, hint: [:0]const u8) void {
+    /// Draw a horizontally centered hint string at `hint_y` inside a dark padded
+    /// box sized to the text. Shared by the objective hint and toasts.
+    fn renderHintBox(self: *Self, hint: [:0]const u8, hint_y: i32) void {
         _ = self;
-        const hint_y: i32 = 90;
 
         // Measure the exact pixel width of the hint text and add padding so the
         // background box always covers the full length of the rendered text.
@@ -1386,4 +1517,74 @@ test "pause list scrolls to exactly its last line, never past it" {
         // Whole list already visible — no scrolling, no scrollbar.
         try std.testing.expectEqual(@as(f32, 0), max_scroll);
     }
+}
+
+/// A Game with no window, audio, or textures, for driving game logic in tests.
+fn testGame() Game {
+    return .{
+        .player = Player.init(),
+        .tilemap = Tilemap.initDefault(),
+        .bugs = BugManager.init(),
+        .sparks = SparkManager.init(),
+        .moving_platforms = MovingPlatformManager.init(),
+        .camera = Camera.init(),
+        .state = .playing,
+        .current_level = 0,
+        .music = null,
+        .victory_music = null,
+        .game_over_music = null,
+        .opening_music = null,
+        .credits_music = null,
+        .credits_scroll = 0,
+        .all_bugs_defeated = false,
+        .terminal_pos = null,
+        .server_door_pos = null,
+        .disk = null,
+        .toast_buf = std.mem.zeroes([96:0]u8),
+        .toast_timer = 0,
+        .server_room = null,
+        .player_texture = null,
+        .opening_texture = null,
+        .game_complete = false,
+        .has_gamepad = false,
+        .gamepad_name = null,
+        .audio_armed = true,
+        .shake_timer = 0,
+        .pause_scroll = 0,
+    };
+}
+
+test "disk is picked up once, survives losing a life, and is replaced by the next level's" {
+    var game = testGame();
+    game.loadLevel(0);
+    game.updateDiskPickup(); // still at the spawn point, nowhere near it
+    try std.testing.expect(game.disk.?.state == .in_world);
+
+    // Stand on the disk's tile.
+    game.player.x = @floatFromInt(game.disk.?.x * config.TILE_SIZE);
+    game.player.y = @floatFromInt((game.disk.?.y + 1) * config.TILE_SIZE);
+    game.updateDiskPickup();
+    game.updateDiskPickup();
+    try std.testing.expect(game.disk.?.state == .carried);
+    try std.testing.expectEqual(config.DISK_PICKUP_POINTS, game.player.score);
+    try std.testing.expect(game.toast_timer > 0);
+    try std.testing.expectEqualStrings(
+        "Got HIGH_JUMP.EXE! Take it to the Server Room",
+        std.mem.sliceTo(&game.toast_buf, 0),
+    );
+
+    game.player.health = 1;
+    game.player.invincible_timer = 0;
+    game.player.takeDamage();
+    try std.testing.expectEqual(config.INITIAL_LIVES - 1, game.player.lives);
+    try std.testing.expect(game.disk.?.state == .carried);
+
+    game.loadLevel(1);
+    try std.testing.expect(game.disk.?.state == .in_world);
+    try std.testing.expectEqual(Upgrade.extra_hp, game.disk.?.upgrade);
+    try std.testing.expect(game.toast_timer <= 0);
+
+    // An unknown level uses the hardcoded fallback, which has no disk.
+    game.loadLevel(99);
+    try std.testing.expect(game.disk == null);
 }

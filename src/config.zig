@@ -1,6 +1,7 @@
 //! Game configuration constants for Programmer_Man
 
 const rl = @import("raylib");
+const Upgrade = @import("upgrades.zig").Upgrade;
 
 // Internal game resolution (fixed for consistent gameplay)
 pub const GAME_WIDTH: i32 = 800;
@@ -86,6 +87,7 @@ pub const MAX_SPARKS: usize = 64; // Maximum number of falling sparks
 pub const POINTS_PER_STOMP: i32 = 100;
 pub const POINTS_PER_BEETLE: i32 = 200; // awarded only on the killing blow
 pub const INITIAL_LIVES: i32 = 3;
+pub const DISK_PICKUP_POINTS: i32 = 100; // awarded for grabbing a level's upgrade disk
 
 // Power stomp — reward for smashing a bug at high fall speed (a well-timed big
 // jump from a high platform). Landing on a bug while falling at or above this
@@ -109,6 +111,22 @@ pub const BEETLE_CRACKED_COLOR = rl.Color{ .r = 150, .g = 190, .b = 70, .a = 255
 pub const TRACE_COLOR = rl.Color{ .r = 180, .g = 150, .b = 50, .a = 255 }; // Gold PCB traces
 pub const CHIP_COLOR = rl.Color{ .r = 40, .g = 40, .b = 45, .a = 255 }; // IC chip black
 pub const HUD_COLOR = rl.Color{ .r = 0, .g = 255, .b = 128, .a = 255 }; // Green terminal text
+
+/// Accent color of each upgrade's disk. Green is left out because the HUD uses it
+/// to mean "done".
+pub fn upgradeColor(upgrade: Upgrade) rl.Color {
+    return switch (upgrade) {
+        .high_jump => .{ .r = 255, .g = 190, .b = 60, .a = 255 }, // Amber
+        .extra_hp => .{ .r = 255, .g = 95, .b = 130, .a = 255 }, // Pink-red
+        .hack => .{ .r = 195, .g = 120, .b = 255, .a = 255 }, // Violet
+        .double_jump => .{ .r = 80, .g = 210, .b = 255, .a = 255 }, // Cyan
+    };
+}
+
+// Upgrade disk
+pub const DISK_BOB_HEIGHT: f32 = 3.0; // pixels either side of its rest position
+pub const DISK_CARRIED_SCALE: f32 = 0.7; // size of the copy above the player's head
+pub const TOAST_DURATION: f32 = 3.0; // seconds a toast message stays up
 
 // Background parallax
 pub const BG_PARALLAX_FACTOR: f32 = 0.15; // Far background scrolls at 15% of camera speed

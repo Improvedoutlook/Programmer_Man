@@ -119,7 +119,7 @@ starts empty and `add` is idempotent. Every file with tests must be listed in th
 
 ---
 
-### Phase 1 — Disks in the levels
+### Phase 1 — Disks in the levels (DONE)
 
 **Goal:** PM can find a disk and pick it up.
 

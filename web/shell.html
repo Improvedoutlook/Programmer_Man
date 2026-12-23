@@ -590,6 +590,43 @@
           false
         );
 
+        // ----- Silence while hidden -------------------------------------------
+        // A hidden page (another tab, a phone's browser sent to the background, a
+        // page kept in the back/forward cache) stays alive, and so does its audio.
+        // The browser throttles the game loop there, so the music buffer is refilled
+        // far too slowly: the track plays on slow and choppy, over whatever is opened
+        // next, including a second copy of the game. So suspend the audio whenever
+        // the page is hidden and resume it when the player comes back.
+        //
+        // window.miniaudio is the registry raylib's audio backend keeps of its
+        // devices; each one's .webaudio is an AudioContext.
+        var pageLeft = false; // between pagehide and pageshow
+        function syncAudio() {
+          var ma = window.miniaudio;
+          if (!ma || !ma.devices) return;
+          var silent = pageLeft || document.hidden;
+          ma.devices.forEach(function (device) {
+            if (!device || !device.webaudio) return;
+            var ctx = device.webaudio;
+            if (ctx.state === "closed") return;
+            var p = null;
+            if (silent) {
+              p = ctx.suspend();
+            } else if (ctx.state !== "running" && Module.pmStarted &&
+                       device.state === ma.device_state.started) {
+              p = ctx.resume();
+            }
+            // iOS can refuse until the next touch; the listeners below retry.
+            if (p && p.catch) p.catch(function () {});
+          });
+        }
+        document.addEventListener("visibilitychange", syncAudio);
+        window.addEventListener("pagehide", function () { pageLeft = true; syncAudio(); });
+        window.addEventListener("pageshow", function () { pageLeft = false; syncAudio(); });
+        ["touchend", "click", "keydown"].forEach(function (evt) {
+          document.addEventListener(evt, syncAudio, true);
+        });
+
         // ----- Dev-server shutdown --------------------------------------------
         // `zig build run-web` serves this page through emrun, whose Python web
         // server is supposed to quit when the browser closes. On Windows it

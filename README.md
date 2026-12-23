@@ -20,9 +20,10 @@ Programmer_Man is a retro-style platformer where you play as a programmer naviga
 - **Green beetles**: A tougher, armored second species — two stomps to kill, and each one behaves differently (patrol, high jumper, or a charger that locks on and dashes at you)
 - **Power stomp**: Landing on a bug at high fall speed triggers a screen shake and double points; stomping two bugs at once doubles the bounce
 - **Server Room dual objective**: each level's background lights flicker chaotically until you find the level's door, enter the Server Room, and run the optimizing script — squashing all bugs *and* optimizing the system are both required before the PR terminal activates
+- **Upgrade disks**: each level hides one floppy disk; carry it to the Server Room and install it to gain a new ability for the rest of the run — High Jump, an Extra Hit Point, Hack, and Double Jump
 - **Moving platforms**: Horizontal and vertical platforms that carry the player
-- **Scoring system**: +100 points per red bug stomped, +200 per green beetle destroyed (2x on a power stomp), +500 for optimizing the system
-- **Lives system**: 3 lives with respawn on death
+- **Scoring system**: +100 points per red bug, +200 per green beetle (2x on a power stomp), +500 for optimizing the system, +100 for finding a disk, +250 for installing it
+- **Lives and hit points**: 3 lives with 3 hit points each (4 with the Extra Hit Point upgrade), and a respawn at the start of the level when a life is lost
 - **Opening screen**: Animated title screen with music before the first level
 - **End credits**: Scrolling credits roll with its own music after the final level
 - **Flexible input**: Keyboard, gamepad (desktop **and** in the browser), and on-screen touch controls
@@ -35,24 +36,31 @@ Programmer_Man is a retro-style platformer where you play as a programmer naviga
 | Move Left | `A` or `←` (Left Arrow) | D-pad / left stick | Hold and swipe left |
 | Move Right | `D` or `→` (Right Arrow) | D-pad / left stick | Hold and swipe right |
 | Jump | `Space`, `W`, or `↑` (Up Arrow) | `A` / Cross | Tap anywhere |
+| Double Jump (upgrade) | Jump again in mid-air | Jump again in mid-air | Tap again in mid-air |
+| Hack (upgrade) | `Q` or `H` | `Y` / Triangle | Tap the highlighted platform |
 | Run | Hold `Shift` + a direction | Hold `X` / Square + a direction | Swipe further out from where your thumb landed |
-| Confirm / Submit PR | `Enter` or `E` | `X` / Square | Jump onto the terminal, or tap |
+| Confirm (doors, terminals, submit PR) | `Enter` or `E` | `X` / Square | Tap anywhere |
 | Pause | `P` or `Escape` | Start | ❚❚ button (top-right) |
 | Restart (after game over) | `R` | `X` / Square | Tap anywhere / RESTART button |
 
-This table also lives **in the game**: press pause (`P` / `Escape` / Start, or the
+Double Jump and Hack only work once their [upgrade](#upgrades) is installed. In
+the browser, `F` toggles fullscreen.
+
+The controls are also listed **in the game**: press pause (`P` / `Escape` / Start, or the
 ❚❚ button on touch) and the pause screen shows a scrollable **CONTROLS** list,
-built from `controls.reference_entries`. That is the only place the bindings are
-shown — nothing is drawn during play and the web page around the canvas carries no
-legend, so the controls never cover the game.
+built from `controls.reference_entries`. The only other places that name a control
+are prompts for what you can do right there: "Press ..." hints at doors, terminals
+and menus, and the Server Room's upgrade kiosk, which shows the Hack control when
+you install it. There is no controls legend during play or on the web page around
+the canvas, so the controls never cover the game.
 
 **Running.** Holding the run modifier with a direction moves Programmer_Man at
 1.65x his walking pace, switches him to a full-stride sprint animation, and — if
 you press jump while he is already running — adds a little extra lift, enough to
 clear a gap or a ledge a walking jump can't. Let go of the direction and he
-drops straight back to the subdued walk cycle. Every jump in the existing levels
-is tuned around the walk, so running only ever opens up new options; it never
-takes any away.
+drops straight back to the subdued walk cycle. Every jump you need to finish a
+level can be made at a walk; the one thing that asks for a running jump is Level
+1's optional disk.
 
 Gamepads work natively **and** in the browser (Web Gamepad API). On a touch
 device the pause button appears automatically the first time you touch the
@@ -79,7 +87,7 @@ the game exactly like the desktop build.
 
 **Touch / tablets.** On an iPad, phone, or any touchscreen the whole play area is
 the controller: tap anywhere to jump, hold and swipe left/right to move, swipe
-further out to run. Multitouch is supported, so you can hold a direction and tap
+further out to run, and (with the Hack upgrade) tap a highlighted platform to hack it. Multitouch is supported, so you can hold a direction and tap
 jump at the same time. A small ❚❚ button sits top-right; tapping it opens the
 pause screen, where the full controls list is a swipe away. On menus, a tap
 anywhere confirms/continues.
@@ -110,19 +118,21 @@ Notes:
 ## Gameplay Mechanics
 
 ### Movement
-- **Run Speed**: 200 pixels/second
+- **Walk Speed**: 200 pixels/second
+- **Run Speed**: 330 pixels/second
 - **Gravity**: 1200 pixels/second²
-- **Jump Impulse**: 450 pixels/second
-- **Air Control**: 60% of ground acceleration
+- **Jump Impulse**: 450 pixels/second (12% more from a run, 20% more with High Jump)
+- **Air Control**: 60% of ground speed
 - **Variable Jump**: Release jump early for shorter jumps
 
 ### Combat
 - Jump on bugs from above to stomp them
-- Stomping gives you a small bounce (60% of jump height)
+- Stomping gives you a small bounce (60% of a jump's launch speed)
 - Stomping while falling fast (power stomp) shakes the screen and awards double points
 - Stomping two bugs at the same spot at once gives an extra bounce
-- Side or bottom collision with bugs = death
-- Brief invincibility after respawning
+- Touching a bug from the side or below, or being hit by a falling spark, costs one hit point
+- Losing every hit point costs a life, and so does falling into a pit
+- Brief invincibility after taking a hit or respawning
 
 ### Enemy types
 
@@ -156,6 +166,24 @@ behaviours, so no two play the same:
 - Interact with the terminal to run `optimize.sh`; on completion the background lights switch to a clean, ordered chase pattern and you earn a score bonus
 - Squashing all bugs and optimizing the system can be done in either order — an on-screen hint always says what's left
 - The PR-submission terminal only activates once both tasks are complete
+- The smaller kiosk by the room's door installs upgrade disks. If you optimize first and find the disk later, the door opens again
+
+### Upgrades
+
+Each level hides one floppy disk. Touch it to pick it up, carry it to the level's
+Server Room, and insert it at the upgrade kiosk.
+
+| Level | Disk | Effect |
+|-------|------|--------|
+| 1 | `HIGH_JUMP.EXE` | Jumps from the ground go about 44% higher |
+| 2 | `EXTRA_HP.DLL` | A 4th hit point, plus a full heal when installed |
+| 3 | `HACK.SH` | Hack a marked platform to launch every bug on it off the screen |
+| 4 | `DOUBLE_JUMP.BIN` | One extra jump in mid-air, refreshed by landing or stomping |
+
+- Disks are optional: every level can be finished without them.
+- An installed upgrade lasts for the whole run. It survives losing a life and changing levels, and is lost on a game over or after the credits.
+- A carried disk also survives losing a life, but finishing the level without installing it forfeits that upgrade for the run.
+- **Hack** works on the platforms with circuit lines on Levels 3 and 4. Get within about 12 tiles of one with a bug on it and it is highlighted; hack it, and after a short charge the bugs are launched for their normal points (a power stomp still pays double). The platform then needs 6 seconds to recharge.
 
 ## Building
 
@@ -168,7 +196,7 @@ There are two helper scripts. That's all you need day to day:
 | **Desktop** (local window) | `.\dev.ps1` |
 | **Browser** (WebAssembly) | `.\web.ps1` |
 
-Both rebuild from scratch and launch the game. `.\web.ps1` also needs the
+Both rebuild whatever changed and launch the game. `.\web.ps1` also needs the
 Emscripten SDK installed once — see [Web / Browser Build](#web--browser-build-webassembly).
 
 <details>
@@ -177,6 +205,7 @@ Emscripten SDK installed once — see [Web / Browser Build](#web--browser-build-
 ```bash
 zig build        # compile the native desktop build
 zig build run    # ...and launch it
+zig build test   # run the unit tests
 ```
 
 The browser equivalent is in [Web / Browser Build](#web--browser-build-webassembly).
@@ -206,8 +235,9 @@ This is an **additive** target — the native desktop build above is unchanged. 
 > desktop-only raw GLFW joystick fallback is compiled out on the web target, which
 > also fixes a `glfwJoystickIsGamepad not implemented` crash), and `touch.zig`
 > adds gesture controls for tablets/phones — tap anywhere to jump, hold and swipe
-> left/right to run (multitouch, so one thumb can run while the other taps to
-> jump). Both are web-only and compile to no-ops on native.
+> left/right to move (multitouch, so one thumb can move while the other taps to
+> jump), tap a highlighted platform to hack it. Both are web-only and compile to
+> no-ops on native.
 
 **Validated web toolchain:**
 
@@ -252,13 +282,13 @@ So `web.ps1` turns the dial down to `-O1` (via `-Dweb-fast=true`):
 
 | | Emscripten step | rebuild after an edit | no-change rebuild | `.wasm` (gzipped) |
 |---|---|---|---|---|
-| default (`-O1`) | 2.5s | ~8.5s | ~2.4s | 711 KB |
-| `-Optimized` (`-O3`) | 13.0s | ~19s | ~16s | 287 KB |
+| default (`-O1`) | 2.5s | ~8.5s | ~2.4s | 746 KB |
+| `-Optimized` (`-O3`) | 13.0s | ~19s | ~16s | 296 KB |
 
 The bigger `-O1` file seems worse than it is. The penalty is the *difference*
-between the two rows — about 424 KB gzipped — against an `index.data` of 24.9 MB
+between the two rows — about 450 KB gzipped — against an `index.data` of 24.9 MB
 (96% of it music, and MP3 does not gzip any further). So choosing `-O1` locally
-adds roughly **1.7%** to what a visitor downloads, to save 10.5s per build.
+adds roughly **1.8%** to what a visitor downloads, to save 10.5s per build.
 
 **The live site is always `-O3`.** `-Dweb-fast` defaults to `false` in
 `build.zig`, and `.github/workflows/deploy-pages.yml` never passes it, so the
@@ -316,15 +346,16 @@ cd zig-out\htmlout; python -m http.server 8080    # then open http://localhost:8
 ```
 
 **Deploying (static hosting).** The artifact is the whole `zig-out\htmlout\`
-folder (`index.html`, `index.js`, `index.wasm`, `index.data`). Copy those four
-files to any static host:
+folder: `index.html`, `index.js`, `index.wasm`, `index.data`, plus the web-app
+manifest and icons that let it be installed on a phone. Copy all of it to any
+static host:
 
 - **GitHub Pages / Netlify / itch.io:** upload the folder as-is. GitHub Pages and
   itch.io already serve `.wasm` as `application/wasm` and `.data` as a binary
   octet-stream, which is all that's required.
 - **Other hosts:** ensure `.wasm` is served with `Content-Type: application/wasm`
   (some older servers send `text/html` and the browser refuses to compile it).
-  All four files must sit in the same directory — `index.js` fetches
+  All the files must sit in the same directory — `index.js` fetches
   `index.wasm` and `index.data` by relative name.
 
 ## Current Status
@@ -332,7 +363,8 @@ files to any static host:
 ✅ **Playable & Integrated**: Core gameplay systems are implemented and playable. Raylib rendering is integrated — tilemap, background, player sprite, and procedural enemy/tile rendering all work.  
 ✅ **Audio**: SFX and music playback are supported and asset files are included under `assets/audio/` and `assets/music/`.  
 ✅ **Levels**: Four levels are provided as JSON (`level1.json`–`level4.json`) with a hardcoded fallback builder. Level 4 is "Silicon Ascent" — a vertical climb level.  
-✅ **Server Room**: Each level has a dual objective (squash bugs + optimize the system via a Server Room terminal), with per-level room variants and chaotic/ordered background lighting.
+✅ **Server Room**: Each level has a dual objective (squash bugs + optimize the system via a Server Room terminal), with per-level room variants and chaotic/ordered background lighting.  
+✅ **Upgrades**: One disk per level, installed in the Server Room, for four permanent abilities.
 
 ### What's Implemented
 
@@ -341,6 +373,8 @@ files to any static host:
 - ✅ Two enemy species: red bugs (1 stomp) and armored green beetles (2 stomps)
 - ✅ Tile-based AABB collision and collision resolution
 - ✅ Stomp mechanic, bounce, and scoring (+100 per bug, +200 per beetle)
+- ✅ Upgrade disks (`upgrades.zig`) — High Jump, Extra Hit Point, Hack, and Double Jump, found in the levels and installed at the Server Room kiosk
+- ✅ Hackable platforms (`hack.zig`) on Levels 3 and 4 — targeting, charge, launch, and cooldown
 - ✅ Lives, health, respawn, and invincibility frames
 - ✅ HUD (score, lives, health/status, game over UI)
 - ✅ Level loading from JSON with a fallback builder (4 levels)
@@ -352,11 +386,11 @@ files to any static host:
 - ✅ Parallax background and decorative elements
 - ✅ Game states (opening screen, playing, paused, server room, game over, victory/level-complete, end credits)
 - ✅ Power stomp (high fall speed = double points + screen shake) and simultaneous double-bug stomp
-- ✅ Server Room dual objective (`serverroom.zig`) — chaotic vs. ordered background lights, per-level room variants, optimizing-script terminal, score bonus
+- ✅ Server Room dual objective (`serverroom.zig`) — chaotic vs. ordered background lights, per-level room variants, optimizing-script terminal, upgrade kiosk, score bonus
 - ✅ End-credits roll with dedicated music
 - ✅ Centralized input handling (`controls.zig`) — keyboard, XInput gamepad, and raw GLFW fallback for unmapped controllers (desktop)
 - ✅ Browser gamepad support (Web Gamepad API; the desktop-only raw GLFW joystick path is compiled out on the web target)
-- ✅ Gesture touch controls (`touch.zig`) for tablets/phones — tap to jump, hold-and-swipe left/right to run (multitouch), a small pause button, and tap-to-confirm on menus; web-only and zero-cost on native
+- ✅ Gesture touch controls (`touch.zig`) for tablets/phones — tap to jump, hold-and-swipe left/right to move and further to run (multitouch), tap a highlighted platform to hack, a small pause button, and tap-to-confirm on menus; web-only and zero-cost on native
 
 ## Project Structure
 
@@ -364,6 +398,8 @@ files to any static host:
 tile-based-raylib-game/
 ├── build.zig           # Zig build configuration
 ├── build.zig.zon       # Package manifest
+├── dev.ps1             # Build + run on the desktop
+├── web.ps1             # Build + serve in the browser
 ├── src/
 │   ├── main.zig        # Entry point, game loop
 │   ├── game.zig        # Game state management
@@ -372,12 +408,15 @@ tile-based-raylib-game/
 │   ├── touch.zig       # Gesture touch controls (tap=jump, swipe=move) for web/tablet
 │   ├── player.zig      # Player physics & rendering
 │   ├── enemy.zig       # Bug enemy AI
-│   ├── tilemap.zig     # Level tiles & collision
+│   ├── tilemap.zig     # Level tiles, collision, JSON level loading
 │   ├── platform.zig    # Moving platform logic & player carry
 │   ├── hazards.zig     # Environmental hazards (sparks)
-│   ├── serverroom.zig  # Server Room scene — optimizing-script terminal & per-level variants
+│   ├── serverroom.zig  # Server Room scene — optimizing-script terminal, upgrade kiosk, per-level variants
+│   ├── upgrades.zig    # Upgrade types, the set PM owns, names & descriptions
+│   ├── hack.zig        # Hackable platforms — targeting, charge, launch, cooldown
 │   ├── audio.zig       # Music + SFX playback
 │   ├── background.zig  # Parallax/background effects
+│   ├── gamecontrollerdb.txt # Extra controller mappings
 │   └── test_window.zig # Small test harness
 ├── assets/
 │   ├── data/
@@ -385,6 +424,7 @@ tile-based-raylib-game/
 │   │   ├── level2.json
 │   │   ├── level3.json
 │   │   ├── level4.json # "Silicon Ascent" — vertical climb level
+│   │   ├── gamecontrollerdb.txt
 │   │   └── tileset.json
 │   ├── audio/
 │   │   ├── jump.wav
@@ -396,11 +436,14 @@ tile-based-raylib-game/
 │   │   └── Screenshot.png
 │   └── sprites/
 │       └── player.png
+├── web/                # Browser page (shell.html), web-app manifest & icons
+├── tools/              # Asset helper scripts (Python)
 └── docs/
     ├── PRD.md                    # Original Phase-1 product requirements
     ├── PRD_EnhancedGameplay.md   # Server Room / dual-objective feature
     ├── PRD_Level4.md             # "Silicon Ascent" vertical level
     ├── PRD_Opening.md            # Opening/title screen
+    ├── PRD_DiskUpgrades.md       # Upgrade disks: High Jump, Extra Hit Point, Hack, Double Jump
     └── PM_BrowserGameplay.md     # WebAssembly browser port plan
 ```
 
@@ -412,7 +455,7 @@ tile-based-raylib-game/
 - Screen: 800x600 pixels (50x37 tiles)
 
 ### Physics
-- Fixed timestep at 60 FPS
+- Runs at 60 FPS; movement is scaled by frame time and split into small steps so fast falls can't pass through platforms
 - AABB collision detection
 - Tile-based level collision
 
@@ -442,14 +485,15 @@ tile-based-raylib-game/
 
 - [ ] Expand sprite coverage and animations (enemies, tiles, VFX)
 - [ ] More levels with progressive difficulty (beyond the included 4)
-- [ ] Power-ups (speedboost, shield, etc.)
+- [x] Permanent upgrades (High Jump, Extra Hit Point, Hack, Double Jump)
+- [ ] Temporary power-ups (speed boost, shield, etc.)
 - [ ] Save/load system
 - [ ] High score tracking and leaderboards
 - [ ] Polish art, animations, and audio mix
 
 ## Code Statistics
 
-- **~5.9k lines** of pure Zig game code
+- **~9k lines** of Zig, including unit tests
 - **Zero external dependencies** (except graphics library)
 - **Full physics simulation** with proper collision
 - **Complete game loop** with state management
@@ -462,4 +506,4 @@ This project is licensed under the MIT License.
 
 ## Notes
 
-Graphics, audio, moving platforms, and 4 complete levels are integrated. The game is fully playable end-to-end. Next work: art/animation polish, additional levels, balancing, and additional features listed above.
+Graphics, audio, moving platforms, upgrades, and 4 complete levels are integrated. The game is fully playable end-to-end. Next work: art/animation polish, additional levels, balancing, and additional features listed above.

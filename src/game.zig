@@ -584,17 +584,6 @@ pub const Game = struct {
             self.state = .credits;
         }
 
-        // DEBUG (remove in PRD_DiskUpgrades.md Phase 6): F9 grants every upgrade,
-        // F10 skips to the next level.
-        if (self.state == .playing) {
-            if (rl.isKeyPressed(.f9)) {
-                for (std.enums.values(Upgrade)) |upgrade| self.player.installUpgrade(upgrade);
-            }
-            if (rl.isKeyPressed(.f10) and self.current_level + 1 < Self.MAX_LEVELS) {
-                self.loadLevel(self.current_level + 1);
-            }
-        }
-
         // Decay any active power-stomp screen shake. Done here (not in
         // updatePlaying) so it keeps settling even if the player pauses or the
         // state changes mid-shake, rather than freezing the camera jittered.
@@ -771,6 +760,7 @@ pub const Game = struct {
                 game_over_music.play();
             }
             self.state = .game_over;
+            return; // a submit on this same frame must not open a door or win the level
         }
 
         // Check if all bugs defeated (but don't trigger victory yet)
@@ -1815,6 +1805,129 @@ test "installed upgrades work at once, carry into later levels, and end with the
     try std.testing.expect(!game.player.upgrades.has(.high_jump));
     try std.testing.expectEqual(config.BASE_HEALTH, game.player.maxHealth());
     try std.testing.expectEqual(config.BASE_HEALTH, game.player.health);
+}
+
+/// PM's last hit point on his last life, with a bug walking into him.
+fn testAboutToDie(game: *Game) void {
+    game.player.lives = 1;
+    game.player.health = 1;
+    game.player.invincible_timer = 0;
+    game.player.on_ground = true;
+    const tile_x: i32 = @intFromFloat(game.player.x / config.TILE_SIZE);
+    const tile_y: i32 = @intFromFloat(game.player.y / config.TILE_SIZE);
+    game.bugs.spawn(tile_x, tile_y - 1, true, 0, .walker, .bug);
+}
+
+fn expectFreshRun(game: *const Game) !void {
+    try std.testing.expectEqual(@as(u8, 0), game.current_level);
+    try std.testing.expectEqual(config.INITIAL_LIVES, game.player.lives);
+    try std.testing.expectEqual(@as(i32, 0), game.player.score);
+    try std.testing.expectEqual(@as(usize, 0), game.player.upgrades.owned.count());
+    try std.testing.expectEqual(config.BASE_HEALTH, game.player.health);
+    try std.testing.expect(game.disk.?.state == .in_world);
+    try std.testing.expectEqual(Upgrade.high_jump, game.disk.?.upgrade);
+}
+
+test "game over while carrying a disk and owning upgrades starts a clean run" {
+    var game = testGameAtDoor();
+    game.loadLevel(2);
+    for (std.enums.values(Upgrade)) |upgrade| game.player.installUpgrade(upgrade);
+    game.player.score = 1234;
+    game.disk.?.state = .carried;
+    game.bugs.reset();
+    game.updatePlaying(1.0 / 60.0, testInput(false)); // settle on the ground
+    testAboutToDie(&game);
+    game.updatePlaying(1.0 / 60.0, testInput(false));
+    try std.testing.expectEqual(GameState.game_over, game.state);
+
+    var restart = testInput(false);
+    restart.restart_pressed = true;
+    game.updateGameOver(restart);
+    try std.testing.expectEqual(GameState.playing, game.state);
+    try expectFreshRun(&game);
+}
+
+test "losing the last life beats pressing submit on the same frame" {
+    // At the Server Room door...
+    var game = testGameAtDoor();
+    testAboutToDie(&game);
+    game.updatePlaying(1.0 / 60.0, testInput(true));
+    try std.testing.expectEqual(GameState.game_over, game.state);
+    try std.testing.expect(game.server_room == null);
+
+    // ...and at the PR terminal, with everything done.
+    game = testGameAtTerminal(0);
+    testAboutToDie(&game);
+    game.all_bugs_defeated = true;
+    game.updatePlaying(1.0 / 60.0, testInput(true));
+    try std.testing.expectEqual(GameState.game_over, game.state);
+}
+
+/// `level` with both tasks done and PM standing at its PR terminal.
+fn testGameAtTerminal(level: u8) Game {
+    var game = testGame();
+    game.loadLevel(level);
+    game.bugs.reset();
+    game.tilemap.system_optimized = true;
+    const terminal = game.terminal_pos.?;
+    game.player.x = @floatFromInt((terminal.x + 1) * config.TILE_SIZE);
+    game.player.y = @floatFromInt((terminal.y + 2) * config.TILE_SIZE);
+    return game;
+}
+
+test "finishing a level with an uninstalled disk forfeits only that upgrade" {
+    var game = testGameAtTerminal(1);
+    game.player.upgrades.add(.high_jump);
+    game.player.score = 700;
+    game.player.lives = 2;
+    game.disk.?.state = .carried;
+    game.updatePlaying(1.0 / 60.0, testInput(true));
+    try std.testing.expectEqual(GameState.victory, game.state);
+
+    game.updateVictory(testInput(true));
+    try std.testing.expectEqual(GameState.playing, game.state);
+    try std.testing.expectEqual(@as(u8, 2), game.current_level);
+    try std.testing.expect(game.carriedUpgrade() == null);
+    try std.testing.expectEqual(Upgrade.hack, game.disk.?.upgrade);
+    try std.testing.expect(game.disk.?.state == .in_world);
+    try std.testing.expect(game.player.upgrades.has(.high_jump));
+    try std.testing.expect(!game.player.upgrades.has(.extra_hp));
+    try std.testing.expectEqual(@as(i32, 700), game.player.score);
+    try std.testing.expectEqual(@as(i32, 2), game.player.lives);
+}
+
+test "a new game after the credits starts with nothing from the last run" {
+    var game = testGameAtTerminal(3);
+    for (std.enums.values(Upgrade)) |upgrade| game.player.installUpgrade(upgrade);
+    game.player.score = 9999;
+    game.player.lives = 1;
+    game.disk.?.state = .carried;
+    game.updatePlaying(1.0 / 60.0, testInput(true));
+    try std.testing.expectEqual(GameState.victory, game.state);
+    try std.testing.expect(game.game_complete);
+
+    // The button that leaves the victory screen is read straight from raylib.
+    game.state = .credits;
+    var restart = testInput(false);
+    restart.restart_pressed = true;
+    game.updateCredits(1.0 / 60.0, restart); // still rolling
+    try std.testing.expectEqual(GameState.credits, game.state);
+    game.credits_scroll = Game.creditsMaxScroll();
+    game.updateCredits(1.0 / 60.0, restart);
+    try std.testing.expectEqual(GameState.opening, game.state);
+    try std.testing.expect(!game.game_complete);
+
+    game.loadLevel(0); // what the opening screen does
+    try expectFreshRun(&game);
+}
+
+test "the hardcoded fallback level can be finished without a disk or Server Room" {
+    var game = testGameAtTerminal(99);
+    try std.testing.expect(game.disk == null);
+    try std.testing.expect(game.server_door_pos == null);
+    try std.testing.expectEqual(@as(usize, 0), game.hacks.count);
+    game.updatePlaying(1.0 / 60.0, testInput(true));
+    try std.testing.expectEqual(GameState.victory, game.state);
 }
 
 /// Level 3 with only two bugs left, both on its first hackable platform, and PM on

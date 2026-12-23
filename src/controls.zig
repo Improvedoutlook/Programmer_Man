@@ -220,6 +220,7 @@ const shared_reference = [_]ReferenceEntry{
     .{ .columns = {} },
     .{ .row = .{ .label = "Move", .keyboard = "A / D  or  Left / Right", .pad = "D-pad or left stick" } },
     .{ .row = .{ .label = "Jump", .keyboard = "Space / W / Up", .pad = "A / Cross" } },
+    .{ .row = .{ .label = "Double Jump", .keyboard = "jump again in mid-air", .pad = "A / Cross again" } },
     .{ .row = .{ .label = "Run", .keyboard = "hold Shift", .pad = "hold X / Square" } },
     .{ .row = .{ .label = "Hack", .keyboard = "Q / H", .pad = "Y / Triangle" } },
     .{ .row = .{ .label = "Confirm", .keyboard = "Enter / E", .pad = "X / Square" } },
@@ -229,12 +230,14 @@ const shared_reference = [_]ReferenceEntry{
     .{ .note = "Hold the run key with a direction to sprint." },
     .{ .note = "Confirm opens the Server Room door and submits the PR at the terminal." },
     .{ .note = "Hack launches the bugs off a marked platform. Needs the Level 3 upgrade." },
+    .{ .note = "Double Jump needs the Level 4 upgrade." },
 };
 
 const web_reference = [_]ReferenceEntry{
     .{ .gap = 12 },
     .{ .section = "TOUCH" },
     .{ .row = .{ .label = "Jump", .keyboard = "tap anywhere", .pad = "" } },
+    .{ .row = .{ .label = "Double Jump", .keyboard = "tap again in mid-air", .pad = "" } },
     .{ .row = .{ .label = "Move", .keyboard = "hold and swipe left or right", .pad = "" } },
     .{ .row = .{ .label = "Run", .keyboard = "swipe further out", .pad = "" } },
     .{ .row = .{ .label = "Hack", .keyboard = "tap the highlighted platform", .pad = "" } },
@@ -526,6 +529,7 @@ test "pause prompt stays keyboard friendly without controller" {
 test "controls reference documents every gameplay action, with no blank cells" {
     var seen_move = false;
     var seen_jump = false;
+    var seen_double_jump = false;
     var seen_run = false;
     var seen_confirm = false;
     var seen_pause = false;
@@ -540,6 +544,7 @@ test "controls reference documents every gameplay action, with no blank cells" {
                 try std.testing.expect(row.keyboard.len > 0);
                 if (std.mem.eql(u8, row.label, "Move")) seen_move = true;
                 if (std.mem.eql(u8, row.label, "Jump")) seen_jump = true;
+                if (std.mem.eql(u8, row.label, "Double Jump")) seen_double_jump = true;
                 if (std.mem.eql(u8, row.label, "Run")) seen_run = true;
                 if (std.mem.eql(u8, row.label, "Confirm")) seen_confirm = true;
                 if (std.mem.eql(u8, row.label, "Pause")) seen_pause = true;
@@ -555,6 +560,7 @@ test "controls reference documents every gameplay action, with no blank cells" {
 
     try std.testing.expect(seen_move);
     try std.testing.expect(seen_jump);
+    try std.testing.expect(seen_double_jump);
     try std.testing.expect(seen_run);
     try std.testing.expect(seen_confirm);
     try std.testing.expect(seen_pause);

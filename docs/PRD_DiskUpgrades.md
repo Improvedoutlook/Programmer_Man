@@ -364,7 +364,7 @@ platforms, on keyboard, gamepad, and touch.
 
 ---
 
-### Phase 6 — Balance, web check, cleanup
+### Phase 6 — Balance, web check, cleanup (DONE)
 
 1. **Playthroughs:** Levels 1–4 collecting every disk, and again collecting none.
 2. **Edge cases:** game over while carrying a disk; game over with upgrades; finishing a

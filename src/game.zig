@@ -1327,53 +1327,69 @@ pub const Game = struct {
         return false;
     }
 
-    /// Draw the Server Room door in the world: a 16x32 doorway with a recessed
-    /// panel, an "SRV" label, and a top-center indicator that blinks urgently
-    /// while the system is still bugged, then glows steady green once optimized. If
-    /// a disk is still to be installed, it blinks in the disk's color instead of green.
+    /// Draw the Server Room door in the world: a lit 32x48 doorway with a "SERVER"
+    /// sign and a status light. It is drawn larger than the 16x32 tiles it occupies,
+    /// centered on them with its base on the platform, so it stands out on a phone.
+    /// The part PM has to touch is still those tiles.
+    ///
+    /// The light blinks red while the system is bugged, then glows steady green. If a
+    /// disk is still to be installed, it blinks in the disk's color instead of green.
+    /// The doorway pulses while there is something to do inside, and dims after that.
     fn renderServerDoor(self: *Self) void {
-        if (self.server_door_pos) |door| {
-            const px = door.x * config.TILE_SIZE;
-            const py = door.y * config.TILE_SIZE;
-            const w: i32 = 16;
-            const h: i32 = 32;
+        const door = self.server_door_pos orelse return;
+        const w: i32 = 32;
+        const h: i32 = 48;
+        const cx = door.x * config.TILE_SIZE + @divTrunc(config.TILE_SIZE, 2);
+        const px = cx - @divTrunc(w, 2);
+        const py = (door.y + 2) * config.TILE_SIZE - h;
 
-            // Dark outer frame
-            rl.drawRectangle(px, py, w, h, rl.Color{ .r = 40, .g = 44, .b = 52, .a = 255 });
+        const time = self.tilemap.background_time;
+        const blink_on = @sin(time * 9.0) > 0.0;
+        const carried = self.carriedUpgrade();
+        const has_task = !self.tilemap.system_optimized or carried != null;
+        const status = if (!self.tilemap.system_optimized)
+            rl.Color{ .r = 255, .g = 70, .b = 60, .a = 255 }
+        else if (carried) |upgrade|
+            config.upgradeColor(upgrade)
+        else
+            rl.Color{ .r = 0, .g = 220, .b = 100, .a = 255 };
+        const light_color = if (blink_on or !has_task)
+            status
+        else
+            rl.Color{ .r = status.r / 4, .g = status.g / 4, .b = status.b / 4, .a = 255 };
 
-            // Recessed inner panel
-            rl.drawRectangle(px + 2, py + 5, w - 4, h - 7, rl.Color{ .r = 22, .g = 26, .b = 32, .a = 255 });
-
-            // "SRV" label, centered on the door and resting just above the top
-            // frame (the door is only 16px wide, so the label overhangs the sides
-            // rather than being squeezed inside the frame).
-            const label = "SRV";
-            const label_size = 8;
-            const label_w = rl.measureText(label, label_size);
-            rl.drawText(label, px + @divTrunc(w - label_w, 2), py - 10, label_size, rl.Color{ .r = 90, .g = 110, .b = 135, .a = 255 });
-
-            // Indicator light, top-center.
-            const cx = px + @divTrunc(w, 2);
-            const cy = py + 3;
-            const blink_on = @sin(self.tilemap.background_time * 9.0) > 0.0;
-            const light_color = if (!self.tilemap.system_optimized)
-                // Fast urgent blink while the system is still bugged.
-                if (blink_on)
-                    rl.Color{ .r = 235, .g = 60, .b = 50, .a = 255 }
-                else
-                    rl.Color{ .r = 70, .g = 20, .b = 20, .a = 255 }
-            else if (self.carriedUpgrade()) |upgrade| blk: {
-                const accent = config.upgradeColor(upgrade);
-                break :blk if (blink_on)
-                    accent
-                else
-                    rl.Color{ .r = accent.r / 4, .g = accent.g / 4, .b = accent.b / 4, .a = 255 };
-            } else rl.Color{ .r = 0, .g = 220, .b = 100, .a = 255 }; // steady green
-            rl.drawCircle(cx, cy, 2, light_color);
-
-            // Border highlight
-            rl.drawRectangleLines(px, py, w, h, rl.Color{ .r = 80, .g = 90, .b = 100, .a = 255 });
+        // Light spilling out: stacked translucent circles, brightest in the middle.
+        const pulse = 0.5 + 0.5 * @sin(time * 3.0);
+        if (has_task) {
+            const glow = rl.Color{ .r = 120, .g = 215, .b = 255, .a = @intFromFloat(20.0 + 16.0 * pulse) };
+            for ([_]f32{ 54, 42, 31 }) |radius| {
+                rl.drawCircle(cx, py + @divTrunc(h, 2), radius + 3.0 * pulse, glow);
+            }
         }
+
+        // Frame, then the lit doorway with the seam of its sliding doors.
+        const frame = if (has_task)
+            rl.Color{ .r = 205, .g = 235, .b = 250, .a = 255 }
+        else
+            rl.Color{ .r = 105, .g = 125, .b = 140, .a = 255 };
+        rl.drawRectangle(px, py, w, h, frame);
+        rl.drawRectangle(px + 2, py + 2, w - 4, h - 2, rl.Color{ .r = 22, .g = 30, .b = 40, .a = 255 });
+        const lit = if (has_task)
+            rl.Color{ .r = 60, .g = @intFromFloat(150.0 + 45.0 * pulse), .b = @intFromFloat(190.0 + 50.0 * pulse), .a = 255 }
+        else
+            rl.Color{ .r = 38, .g = 72, .b = 88, .a = 255 };
+        rl.drawRectangle(px + 5, py + 13, w - 10, h - 13, lit);
+        rl.drawRectangle(cx - 1, py + 13, 2, h - 13, rl.Color{ .r = 22, .g = 30, .b = 40, .a = 255 });
+
+        rl.drawCircle(cx, py + 7, 4, light_color);
+
+        // Sign above the door, on a dark plate so the background can't swallow it.
+        const label = "SERVER";
+        const label_size = 14;
+        const label_w = rl.measureText(label, label_size);
+        const label_x = cx - @divTrunc(label_w, 2);
+        rl.drawRectangle(label_x - 4, py - 20, label_w + 8, 17, rl.Color{ .r = 10, .g = 16, .b = 24, .a = 220 });
+        rl.drawText(label, label_x, py - 18, label_size, frame);
     }
 
     /// Screen-space "enter the Server Room" prompt shown while at the door.

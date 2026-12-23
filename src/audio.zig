@@ -33,6 +33,10 @@ var disk_pickup_loaded: bool = false;
 var upgrade_installed_sound: rl.Sound = undefined;
 var upgrade_installed_loaded: bool = false;
 
+// Bugs being launched off a hacked platform (see generateHackLaunchWave).
+var hack_launch_sound: rl.Sound = undefined;
+var hack_launch_loaded: bool = false;
+
 const sfx_paths = [SFX_COUNT][:0]const u8{
     "assets/audio/jump.wav",
     "assets/audio/pounce.wav",
@@ -65,6 +69,11 @@ pub fn loadSfx() void {
     upgrade_installed_sound = rl.loadSoundFromWave(installed_wave);
     rl.unloadWave(installed_wave);
     upgrade_installed_loaded = true;
+
+    const hack_wave = generateHackLaunchWave();
+    hack_launch_sound = rl.loadSoundFromWave(hack_wave);
+    rl.unloadWave(hack_wave);
+    hack_launch_loaded = true;
 
     sfx_loaded = true;
 }
@@ -226,6 +235,65 @@ fn generateJingleWave(jingle: Jingle) rl.Wave {
     return wave;
 }
 
+/// Play the zap and boom of bugs launched by a hack. `volume` is 0.0 to 1.0.
+pub fn playHackLaunch(volume: f32) void {
+    if (!hack_launch_loaded) return;
+    if (hack_launch_sound.frameCount == 0) return;
+    rl.setSoundVolume(hack_launch_sound, volume);
+    rl.playSound(hack_launch_sound);
+}
+
+/// Synthesize a rising square-wave zap that bursts into a low boom. Same format as
+/// generatePowWave.
+fn generateHackLaunchWave() rl.Wave {
+    const sample_rate: u32 = 22050;
+    const sr_f: f32 = @floatFromInt(sample_rate);
+    const zap_time: f32 = 0.16;
+    const boom_time: f32 = 0.5;
+    const frame_count: u32 = @intFromFloat(sr_f * (zap_time + boom_time));
+
+    var wave = rl.Wave{
+        .frameCount = frame_count,
+        .sampleRate = sample_rate,
+        .sampleSize = 16,
+        .channels = 1,
+        .data = undefined,
+    };
+
+    const data_size = frame_count * @sizeOf(i16);
+    wave.data = @ptrCast(rl.memAlloc(@intCast(data_size)));
+    const samples: [*]i16 = @ptrCast(@alignCast(wave.data));
+
+    var rng: u32 = 0x0BAD_C0DE;
+    var phase: f32 = 0; // in cycles, kept in 0..1
+
+    var i: u32 = 0;
+    while (i < frame_count) : (i += 1) {
+        const t: f32 = @as(f32, @floatFromInt(i)) / sr_f;
+        rng = rng *% 1_664_525 +% 1_013_904_223;
+        const noise: f32 = (@as(f32, @floatFromInt(rng >> 8 & 0xFFFF)) / 32768.0) - 1.0;
+
+        const sample: f32 = if (t < zap_time) blk: {
+            // 180 Hz up to 1.6 kHz, speeding up and getting louder as it climbs.
+            const progress = t / zap_time;
+            phase = @mod(phase + (180.0 + 1420.0 * progress * progress) / sr_f, 1.0);
+            const square: f32 = if (phase < 0.5) 1.0 else -1.0;
+            break :blk (square * 0.8 + noise * 0.2) * (0.2 + 0.3 * progress) * @min(t / 0.003, 1.0);
+        } else blk: {
+            const progress = (t - zap_time) / boom_time;
+            phase = @mod(phase + (50.0 + 170.0 * @exp(-progress * 7.0)) / sr_f, 1.0);
+            const tone = @sin(phase * 2.0 * std.math.pi);
+            const raw = (tone + noise * 0.8 * @exp(-progress * 14.0)) * @exp(-progress * 4.0);
+            const fade = @min((1.0 - progress) / 0.1, 1.0); // reach zero at the very end
+            break :blk std.math.tanh(raw * 2.5) * fade;
+        };
+
+        samples[i] = @intFromFloat(sample * 30000.0);
+    }
+
+    return wave;
+}
+
 /// Play a sound effect with the given volume (0.0 to 1.0).
 pub fn playSfx(sfx: SfxType, volume: f32) void {
     if (!sfx_loaded) return;
@@ -263,6 +331,11 @@ pub fn unloadSfx() void {
         rl.unloadSound(upgrade_installed_sound);
     }
     upgrade_installed_loaded = false;
+
+    if (hack_launch_loaded and hack_launch_sound.frameCount > 0) {
+        rl.unloadSound(hack_launch_sound);
+    }
+    hack_launch_loaded = false;
 
     sfx_loaded = false;
 }

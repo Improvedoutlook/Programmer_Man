@@ -22,6 +22,8 @@ pub const BugState = enum {
     /// hurt the player and cannot be stomped again until it rights itself.
     stunned,
     dying,
+    /// Hurled off a hacked platform: flies up and away, harmless, then is gone.
+    launched,
     dead,
 };
 
@@ -52,7 +54,7 @@ pub const Bug = struct {
     facing_right: bool,
     anim_frame: u8,
     anim_timer: f32,
-    death_timer: f32,
+    death_timer: f32, // seconds since it was destroyed or launched
     active: bool,
     ai: AiType,
     kind: BugKind,
@@ -189,6 +191,7 @@ pub const Bug = struct {
             .walking => self.updateWalking(dt, tilemap, player_x, player_y),
             .stunned => self.updateStunned(dt, tilemap),
             .dying => self.updateDying(dt),
+            .launched => self.updateLaunched(dt),
             .dead => {},
         }
 
@@ -305,6 +308,17 @@ pub const Bug = struct {
     fn updateDying(self: *Self, dt: f32) void {
         self.death_timer += dt;
         if (self.death_timer >= 0.3) {
+            self.state = .dead;
+            self.active = false;
+        }
+    }
+
+    /// No gravity and no tile collision: nothing stops it on the way out.
+    fn updateLaunched(self: *Self, dt: f32) void {
+        self.x += self.vx * dt;
+        self.y += self.vy * dt;
+        self.death_timer += dt;
+        if (self.death_timer >= config.HACK_LAUNCH_TIME) {
             self.state = .dead;
             self.active = false;
         }
@@ -433,7 +447,7 @@ pub const Bug = struct {
             // Legs scrabble faster during a dash and while flipped over.
             .walking => if (self.charge_phase == .charging) 0.06 else 0.15,
             .stunned => 0.08,
-            else => 0.05,
+            .dying, .launched, .dead => 0.05,
         };
 
         if (self.anim_timer >= frame_duration) {
@@ -476,6 +490,17 @@ pub const Bug = struct {
         return .destroyed;
     }
 
+    /// Hurl this enemy off the screen, whatever armor it has left. `drift` is its
+    /// sideways speed.
+    pub fn launch(self: *Self, drift: f32) void {
+        self.hp = 0;
+        self.state = .launched;
+        self.death_timer = 0;
+        self.on_ground = false;
+        self.vx = drift;
+        self.vy = -config.HACK_LAUNCH_SPEED;
+    }
+
     pub fn getRect(self: *const Self) rl.Rectangle {
         return rl.Rectangle{
             .x = self.x - self.width() / 2,
@@ -487,6 +512,7 @@ pub const Bug = struct {
 
     pub fn render(self: *const Self) void {
         if (!self.active) return;
+        if (self.state == .launched) return self.renderLaunched();
 
         switch (self.kind) {
             .bug => self.renderBug(),
@@ -494,12 +520,49 @@ pub const Bug = struct {
         }
     }
 
+    /// A tumbling, shrinking ball in the species color, trailing sparks.
+    fn renderLaunched(self: *const Self) void {
+        const progress = @min(self.death_timer / config.HACK_LAUNCH_TIME, 1.0);
+        const radius = self.width() / 2 * (1.0 - 0.7 * progress);
+        const cx = self.x;
+        const cy = self.y - self.height() / 2;
+        const color = switch (self.kind) {
+            .bug => config.BUG_COLOR,
+            .beetle => if (self.armor_cracked) config.BEETLE_CRACKED_COLOR else config.BEETLE_SHELL_COLOR,
+        };
+
+        // Sparks strung out along the path it has already flown, fading with distance.
+        var i: i32 = 1;
+        while (i <= 6) : (i += 1) {
+            const n: f32 = @floatFromInt(i);
+            const age = n * 0.02;
+            if (age > self.death_timer) break;
+            const jitter = @sin(self.death_timer * 40.0 + n * 2.3) * 4.0;
+            const size = 5.0 - n * 0.6;
+            rl.drawRectangleRec(.{
+                .x = cx - self.vx * age + jitter - size / 2,
+                .y = cy - self.vy * age - size / 2,
+                .width = size,
+                .height = size,
+            }, rl.Color{ .r = 255, .g = 225, .b = 120, .a = @intFromFloat(255.0 - n * 35.0) });
+        }
+
+        rl.drawCircleV(.{ .x = cx, .y = cy }, radius, color);
+
+        // A belly stripe and an eye going round are what make the spin visible.
+        const spin = self.death_timer * @as(f32, if (self.vx < 0) -22.0 else 22.0);
+        const dx = @cos(spin) * radius;
+        const dy = @sin(spin) * radius;
+        rl.drawLineEx(.{ .x = cx - dx, .y = cy - dy }, .{ .x = cx + dx, .y = cy + dy }, 2, rl.Color{ .r = 40, .g = 30, .b = 30, .a = 255 });
+        rl.drawCircleV(.{ .x = cx - dy * 0.5, .y = cy + dx * 0.5 }, radius * 0.3, rl.Color.white);
+    }
+
     fn renderBug(self: *const Self) void {
         const rect = self.getRect();
 
         // Color varies based on state
         const color: rl.Color = switch (self.state) {
-            .walking, .stunned => config.BUG_COLOR,
+            .walking, .stunned, .launched => config.BUG_COLOR,
             .dying => rl.Color{ .r = 255, .g = 200, .b = 200, .a = 255 },
             .dead => rl.Color{ .r = 100, .g = 100, .b = 100, .a = 255 },
         };
@@ -838,3 +901,32 @@ pub const BugManager = struct {
         return count;
     }
 };
+
+test "a launched enemy flies off, hurts nobody, and counts until it is gone" {
+    var tilemap = Tilemap.initDefault();
+    for (0..config.TILES_X) |x| tilemap.setTile(@intCast(x), 5, .solid); // a ceiling in its way
+    var bugs = BugManager.init();
+    bugs.spawn(10, 20, true, config.BEETLE_WALK_SPEED, .walker, .beetle);
+    const beetle = &bugs.bugs[0];
+    const start_y = beetle.y;
+    beetle.launch(50);
+
+    // PM dropping onto it does nothing to either of them.
+    var player = Player.init();
+    player.x = beetle.x;
+    player.y = beetle.y;
+    player.vy = 100;
+    const dt: f32 = 1.0 / 60.0;
+    try std.testing.expect(!bugs.checkPlayerCollision(&player, dt));
+    try std.testing.expectEqual(config.BASE_HEALTH, player.health);
+    try std.testing.expectEqual(@as(f32, 100), player.vy);
+
+    var elapsed: f32 = 0;
+    while (elapsed < config.HACK_LAUNCH_TIME - 0.1) : (elapsed += dt) bugs.update(dt, &tilemap, 0, 0);
+    try std.testing.expectEqual(@as(usize, 1), bugs.getActiveCount());
+    try std.testing.expect(beetle.y < start_y - 900);
+    try std.testing.expect(beetle.x > player.x);
+
+    while (elapsed < config.HACK_LAUNCH_TIME + 0.1) : (elapsed += dt) bugs.update(dt, &tilemap, 0, 0);
+    try std.testing.expectEqual(@as(usize, 0), bugs.getActiveCount());
+}

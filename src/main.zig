@@ -190,9 +190,12 @@ test "calculateScale preserves aspect ratio" {
 // contains tests has to be listed here or `zig build test` silently skips them.
 test {
     _ = @import("controls.zig");
+    _ = @import("enemy.zig");
     _ = @import("game.zig");
+    _ = @import("hack.zig");
     _ = @import("player.zig");
     _ = @import("serverroom.zig");
     _ = @import("tilemap.zig");
+    _ = @import("touch.zig");
     _ = @import("upgrades.zig");
 }

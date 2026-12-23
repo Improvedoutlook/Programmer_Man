@@ -23,6 +23,7 @@ pub const Action = enum {
     submit,
     pause,
     restart,
+    hack,
 };
 
 pub const FrameInput = struct {
@@ -33,6 +34,7 @@ pub const FrameInput = struct {
     submit_pressed: bool,
     pause_pressed: bool,
     restart_pressed: bool,
+    hack_pressed: bool,
     has_gamepad: bool,
     gamepad_name: ?[:0]const u8,
 };
@@ -49,6 +51,8 @@ const run_keys = [_]rl.KeyboardKey{ .left_shift, .right_shift };
 const submit_keys = [_]rl.KeyboardKey{ .enter, .kp_enter, .e };
 const pause_keys = [_]rl.KeyboardKey{ .escape, .p };
 const restart_keys = [_]rl.KeyboardKey{.r};
+// Not F: the web page uses it for fullscreen.
+const hack_keys = [_]rl.KeyboardKey{ .q, .h };
 
 const move_left_buttons = [_]rl.GamepadButton{.left_face_left};
 const move_right_buttons = [_]rl.GamepadButton{.left_face_right};
@@ -61,6 +65,7 @@ const run_buttons = [_]rl.GamepadButton{.right_face_left};
 const submit_buttons = [_]rl.GamepadButton{.right_face_left};
 const pause_buttons = [_]rl.GamepadButton{.middle_right};
 const restart_buttons = [_]rl.GamepadButton{.right_face_left};
+const hack_buttons = [_]rl.GamepadButton{.right_face_up};
 const supplemental_gamepad_mappings = @embedFile("gamecontrollerdb.txt");
 
 var initialized = false;
@@ -98,6 +103,7 @@ const CONNECT_GRACE_FRAMES: u8 = 10;
 // XInput / Xbox controller raw button indices (standard layout)
 const RAW_A: usize = 0;
 const RAW_X: usize = 2;
+const RAW_Y: usize = 3;
 const RAW_START: usize = 7;
 const RAW_HAT_LEFT: u8 = 8;
 const RAW_HAT_RIGHT: u8 = 2;
@@ -138,6 +144,7 @@ pub fn poll() FrameInput {
         .submit_pressed = isActionPressed(.submit, gamepad),
         .pause_pressed = isActionPressed(.pause, gamepad),
         .restart_pressed = isActionPressed(.restart, gamepad),
+        .hack_pressed = isActionPressed(.hack, gamepad),
         .has_gamepad = gamepad != null,
         .gamepad_name = if (gamepad) |info| info.name else null,
     };
@@ -157,6 +164,7 @@ pub fn poll() FrameInput {
             input.submit_pressed = true;
         }
         if (touch.isPausePressed()) input.pause_pressed = true;
+        if (touch.isHackPressed()) input.hack_pressed = true;
     }
 
     return input;
@@ -177,6 +185,7 @@ pub fn getActionPrompt(action: Action, has_gamepad: bool) [:0]const u8 {
         .submit => if (has_gamepad) "Enter, E, or X / Square" else "Enter or E",
         .pause => if (has_gamepad) "P, ESC, or Start" else "P or ESC",
         .restart => if (has_gamepad) "R or X / Square" else "R",
+        .hack => if (has_gamepad) "Q, H, or Y / Triangle" else "Q or H",
         .move_left, .move_right => if (has_gamepad) "A, D, arrows, d-pad, or left stick" else "A, D, or arrows",
     };
 }
@@ -186,7 +195,8 @@ pub fn getActionPrompt(action: Action, has_gamepad: bool) [:0]const u8 {
 // ---------------------------------------------------------------------------
 
 /// One line of the controls reference shown on the pause screen. This is the
-/// ONLY place the game advertises its bindings — nothing is drawn during play
+/// ONLY place the game advertises its bindings (bar the Server Room kiosk, which
+/// introduces the hack control when it is installed). Nothing is drawn during play
 /// and the web page carries no legend — so it lives next to the bindings above
 /// to keep the two from drifting apart. game.zig owns the pixel layout.
 pub const ReferenceEntry = union(enum) {
@@ -211,12 +221,14 @@ const shared_reference = [_]ReferenceEntry{
     .{ .row = .{ .label = "Move", .keyboard = "A / D  or  Left / Right", .pad = "D-pad or left stick" } },
     .{ .row = .{ .label = "Jump", .keyboard = "Space / W / Up", .pad = "A / Cross" } },
     .{ .row = .{ .label = "Run", .keyboard = "hold Shift", .pad = "hold X / Square" } },
+    .{ .row = .{ .label = "Hack", .keyboard = "Q / H", .pad = "Y / Triangle" } },
     .{ .row = .{ .label = "Confirm", .keyboard = "Enter / E", .pad = "X / Square" } },
     .{ .row = .{ .label = "Pause", .keyboard = "Esc / P", .pad = "Start" } },
     .{ .row = .{ .label = "Restart", .keyboard = "R", .pad = "X / Square" } },
     .{ .gap = 8 },
     .{ .note = "Hold the run key with a direction to sprint." },
     .{ .note = "Confirm opens the Server Room door and submits the PR at the terminal." },
+    .{ .note = "Hack launches the bugs off a marked platform. Needs the Level 3 upgrade." },
 };
 
 const web_reference = [_]ReferenceEntry{
@@ -225,6 +237,7 @@ const web_reference = [_]ReferenceEntry{
     .{ .row = .{ .label = "Jump", .keyboard = "tap anywhere", .pad = "" } },
     .{ .row = .{ .label = "Move", .keyboard = "hold and swipe left or right", .pad = "" } },
     .{ .row = .{ .label = "Run", .keyboard = "swipe further out", .pad = "" } },
+    .{ .row = .{ .label = "Hack", .keyboard = "tap the highlighted platform", .pad = "" } },
     .{ .row = .{ .label = "Pause", .keyboard = "tap the top-right button", .pad = "" } },
     .{ .gap = 12 },
     .{ .section = "BROWSER" },
@@ -348,6 +361,7 @@ fn getBinding(action: Action) ButtonBinding {
         .submit => .{ .keys = submit_keys[0..], .buttons = submit_buttons[0..] },
         .pause => .{ .keys = pause_keys[0..], .buttons = pause_buttons[0..] },
         .restart => .{ .keys = restart_keys[0..], .buttons = restart_buttons[0..] },
+        .hack => .{ .keys = hack_keys[0..], .buttons = hack_buttons[0..] },
     };
 }
 
@@ -403,6 +417,7 @@ fn getRawButton(action: Action) ?usize {
         .jump => RAW_A,
         .run, .submit, .restart => RAW_X,
         .pause => RAW_START,
+        .hack => RAW_Y,
         .move_left, .move_right => null,
     };
 }
@@ -492,6 +507,18 @@ test "submit prompt includes controller guidance when available" {
     try std.testing.expectEqualStrings("Enter, E, or X / Square", getActionPrompt(.submit, true));
 }
 
+test "hack is on its own controller button and never on the fullscreen key" {
+    try std.testing.expectEqualStrings("Q or H", getActionPrompt(.hack, false));
+    try std.testing.expectEqualStrings("Q, H, or Y / Triangle", getActionPrompt(.hack, true));
+    for (getBinding(.hack).keys) |key| try std.testing.expect(key != .f);
+    try std.testing.expectEqual(@as(?usize, 3), getRawButton(.hack));
+    for (std.enums.values(Action)) |action| {
+        if (action == .hack) continue;
+        try std.testing.expect(getRawButton(action) != getRawButton(.hack));
+        for (getBinding(action).buttons) |button| try std.testing.expect(button != hack_buttons[0]);
+    }
+}
+
 test "pause prompt stays keyboard friendly without controller" {
     try std.testing.expectEqualStrings("P or ESC", getActionPrompt(.pause, false));
 }
@@ -503,6 +530,7 @@ test "controls reference documents every gameplay action, with no blank cells" {
     var seen_confirm = false;
     var seen_pause = false;
     var seen_restart = false;
+    var seen_hack = false;
 
     for (reference_entries) |entry| {
         switch (entry) {
@@ -516,6 +544,7 @@ test "controls reference documents every gameplay action, with no blank cells" {
                 if (std.mem.eql(u8, row.label, "Confirm")) seen_confirm = true;
                 if (std.mem.eql(u8, row.label, "Pause")) seen_pause = true;
                 if (std.mem.eql(u8, row.label, "Restart")) seen_restart = true;
+                if (std.mem.eql(u8, row.label, "Hack")) seen_hack = true;
             },
             .section => |label| try std.testing.expect(label.len > 0),
             .note => |note| try std.testing.expect(note.len > 0),
@@ -530,6 +559,7 @@ test "controls reference documents every gameplay action, with no blank cells" {
     try std.testing.expect(seen_confirm);
     try std.testing.expect(seen_pause);
     try std.testing.expect(seen_restart);
+    try std.testing.expect(seen_hack);
 }
 
 test "run prompt names the shared left face button on a controller" {

@@ -260,7 +260,7 @@ disappear after a game over.
 
 ---
 
-### Phase 4 — Hack
+### Phase 4 — Hack (DONE)
 
 **Goal:** PM hacks a marked platform and it hurls the bugs on it off the screen.
 
@@ -335,7 +335,7 @@ and already dying. Also: cooldown blocks a second hack, and a launched bug goes 
 
 ---
 
-### Phase 5 — Double Jump
+### Phase 5 — Double Jump (DONE)
 
 **Files:** `src/player.zig`, `src/config.zig`
 

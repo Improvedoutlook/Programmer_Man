@@ -13,6 +13,7 @@ const BugManager = @import("enemy.zig").BugManager;
 const AiType = @import("tilemap.zig").AiType;
 const SparkManager = @import("hazards.zig").SparkManager;
 const MovingPlatformManager = @import("platform.zig").MovingPlatformManager;
+const HackManager = @import("hack.zig").HackManager;
 const audio = @import("audio.zig");
 const touch = @import("touch.zig");
 const serverroom = @import("serverroom.zig");
@@ -179,6 +180,7 @@ pub const Game = struct {
     bugs: BugManager,
     sparks: SparkManager,
     moving_platforms: MovingPlatformManager,
+    hacks: HackManager,
     camera: Camera,
     state: GameState,
     current_level: u8,
@@ -242,6 +244,7 @@ pub const Game = struct {
             .bugs = BugManager.init(),
             .sparks = SparkManager.init(),
             .moving_platforms = MovingPlatformManager.init(),
+            .hacks = .{},
             .camera = Camera.init(),
             .state = .opening,
             .current_level = 0,
@@ -348,6 +351,9 @@ pub const Game = struct {
 
         // Reset moving platforms
         self.moving_platforms.reset();
+
+        // Forget the old level's hackable platforms, charges, and cooldowns
+        self.hacks.reset();
 
         // Reset terminal state
         self.all_bugs_defeated = false;
@@ -493,6 +499,8 @@ pub const Game = struct {
             self.moving_platforms.spawn(level_data.moving_platforms[i]);
         }
 
+        for (level_data.hack_pads[0..level_data.hack_pad_count]) |pad| self.hacks.addPad(pad);
+
         self.terminal_pos = .{ .x = level_data.terminal_x, .y = level_data.terminal_y };
         if (level_data.has_server_door) {
             self.server_door_pos = .{ .x = level_data.server_door_x, .y = level_data.server_door_y };
@@ -637,6 +645,19 @@ pub const Game = struct {
             .credits => self.updateCredits(dt, input),
             .server_room => self.updateServerRoom(dt, input),
         }
+
+        // Last, so it sees whatever state this frame ended in.
+        touch.setHackTarget(self.hackTargetOnScreen());
+    }
+
+    /// Where the current hack target is on screen, or null outside of play.
+    fn hackTargetOnScreen(self: *const Self) ?rl.Rectangle {
+        if (self.state != .playing) return null;
+        var rect = self.hacks.targetRect() orelse return null;
+        const view = self.camera.getWorldOffset();
+        rect.x -= view.x;
+        rect.y -= view.y;
+        return rect;
     }
 
     fn updateServerRoom(self: *Self, dt: f32, input: controls.FrameInput) void {
@@ -709,6 +730,7 @@ pub const Game = struct {
 
         // Land the player on / carry the player with any ridden moving platform
         self.moving_platforms.resolvePlayer(&self.player);
+        self.player.updatePose(dt);
 
         self.updateDiskPickup();
 
@@ -726,6 +748,9 @@ pub const Game = struct {
             self.tilemap.getLevelPixelWidth(),
             self.tilemap.getLevelPixelHeight(),
         );
+
+        // Before the collisions, so a bug launched this frame can't hurt PM.
+        self.updateHack(dt, input.hack_pressed);
 
         // Check player-enemy collisions. A power stomp (smashing a bug at high
         // fall speed) kicks off a screen shake for extra impact.
@@ -797,6 +822,24 @@ pub const Game = struct {
                 }
             }
         }
+    }
+
+    /// Track the hack target, and reward PM for any bugs a hack launches.
+    fn updateHack(self: *Self, dt: f32, pressed: bool) void {
+        const view = self.camera.getWorldOffset();
+        const result = self.hacks.update(
+            dt,
+            pressed,
+            self.player.upgrades.has(.hack),
+            .{ .x = self.player.x, .y = self.player.y - config.PLAYER_HEIGHT / 2.0 },
+            .{ .x = view.x, .y = view.y, .width = config.GAME_WIDTH, .height = config.GAME_HEIGHT },
+            &self.bugs,
+        );
+        if (result.launched == 0) return;
+
+        self.player.addScore(result.points);
+        self.shake_timer = config.SCREEN_SHAKE_DURATION;
+        audio.playHackLaunch(config.SFX_VOLUME);
     }
 
     /// Pick up the level's disk when the player touches it.
@@ -1001,6 +1044,9 @@ pub const Game = struct {
             // Render tilemap (viewport-culled)
             const cam_wo = self.camera.getWorldOffset();
             self.tilemap.render(cam_wo.x, cam_wo.y);
+
+            // Render hackable platform markings
+            self.hacks.render(self.tilemap.background_time, self.player.upgrades.has(.hack));
 
             // Render terminal
             self.renderTerminal();
@@ -1544,6 +1590,7 @@ fn testGame() Game {
         .bugs = BugManager.init(),
         .sparks = SparkManager.init(),
         .moving_platforms = MovingPlatformManager.init(),
+        .hacks = .{},
         .camera = Camera.init(),
         .state = .playing,
         .current_level = 0,
@@ -1615,6 +1662,7 @@ fn testInput(submit: bool) controls.FrameInput {
         .submit_pressed = submit,
         .pause_pressed = false,
         .restart_pressed = false,
+        .hack_pressed = false,
         .has_gamepad = false,
         .gamepad_name = null,
     };
@@ -1767,4 +1815,132 @@ test "installed upgrades work at once, carry into later levels, and end with the
     try std.testing.expect(!game.player.upgrades.has(.high_jump));
     try std.testing.expectEqual(config.BASE_HEALTH, game.player.maxHealth());
     try std.testing.expectEqual(config.BASE_HEALTH, game.player.health);
+}
+
+/// Level 3 with only two bugs left, both on its first hackable platform, and PM on
+/// the ground underneath.
+fn testGameUnderPad() Game {
+    var game = testGame();
+    game.loadLevel(2);
+    game.bugs.reset();
+    game.bugs.spawn(43, 26, true, config.BUG_WALK_SPEED, .walker, .bug);
+    game.bugs.spawn(45, 26, false, config.BEETLE_WALK_SPEED, .walker, .beetle);
+    game.player.x = 38 * config.TILE_SIZE;
+    game.player.y = 35 * config.TILE_SIZE;
+    game.player.invincible_timer = 100; // sparks fall here
+    return game;
+}
+
+/// Press hack once in the level, then let `seconds` pass.
+fn testHack(game: *Game, seconds: f32) void {
+    const dt: f32 = 1.0 / 60.0;
+    var press = testInput(false);
+    press.hack_pressed = true;
+    game.updatePlaying(dt, press);
+    var elapsed = dt;
+    while (elapsed < seconds) : (elapsed += dt) game.updatePlaying(dt, testInput(false));
+}
+
+test "hacking the last bugs scores them once and completes the bug task" {
+    var game = testGameUnderPad();
+    const points = config.POINTS_PER_STOMP + config.POINTS_PER_BEETLE;
+    game.player.upgrades.add(.hack);
+
+    testHack(&game, config.HACK_CHARGE_TIME + 0.1);
+    try std.testing.expectEqual(points, game.player.score);
+    try std.testing.expect(game.shake_timer > 0);
+    try std.testing.expect(!game.all_bugs_defeated); // still in flight
+
+    testHack(&game, config.HACK_LAUNCH_TIME + 0.1);
+    try std.testing.expectEqual(@as(usize, 0), game.bugs.getActiveCount());
+    try std.testing.expect(game.all_bugs_defeated);
+    try std.testing.expectEqual(points, game.player.score);
+}
+
+test "hack does nothing without the upgrade" {
+    var game = testGameUnderPad();
+    testHack(&game, 2.0);
+    try std.testing.expectEqual(@as(usize, 2), game.bugs.getActiveCount());
+    try std.testing.expectEqual(@as(i32, 0), game.player.score);
+    try std.testing.expect(game.hackTargetOnScreen() == null);
+}
+
+test "every level load clears the hack pads, charges, and cooldowns" {
+    var game = testGameUnderPad();
+    game.player.upgrades.add(.hack);
+    testHack(&game, 0.1);
+    try std.testing.expect(game.hacks.pads[0].state == .charging);
+
+    game.loadLevel(2);
+    try std.testing.expectEqual(@as(usize, 5), game.hacks.count);
+    for (game.hacks.pads[0..game.hacks.count]) |pad| try std.testing.expect(pad.state == .ready);
+    try std.testing.expect(game.hacks.target == null);
+
+    game.loadLevel(99); // hardcoded fallback
+    try std.testing.expectEqual(@as(usize, 0), game.hacks.count);
+}
+
+test "the touch target follows a camera that scrolls both ways, only during play" {
+    var game = testGame();
+    game.loadLevel(3);
+    game.player.upgrades.add(.hack);
+    game.player.invincible_timer = 100;
+    game.player.x = 32 * config.TILE_SIZE; // under the y=74 platform, mid-tower
+    game.player.y = 79 * config.TILE_SIZE;
+    game.updatePlaying(1.0 / 60.0, testInput(false));
+
+    const world = game.hacks.targetRect().?;
+    const screen = game.hackTargetOnScreen().?;
+    try std.testing.expectEqual(@as(f32, 74 * config.TILE_SIZE), world.y);
+    // This far from the level's edges, PM's middle is at the center of the screen.
+    try std.testing.expectApproxEqAbs(400 + (world.x - game.player.x), screen.x, 0.01);
+    try std.testing.expectApproxEqAbs(300 + (world.y - (game.player.y - config.PLAYER_HEIGHT / 2.0)), screen.y, 0.01);
+
+    for ([_]GameState{ .paused, .server_room, .victory, .game_over }) |state| {
+        game.state = state;
+        try std.testing.expect(game.hackTargetOnScreen() == null);
+    }
+}
+
+test "PM stands, walks, and double jumps on a moving platform like on the ground" {
+    const dt: f32 = 1.0 / 60.0;
+    var game = testGame();
+    game.loadLevel(3);
+    game.bugs.reset();
+    game.player.upgrades.add(.double_jump);
+    const platform = &game.moving_platforms.platforms[0]; // a horizontal one
+    platform.x = 460; // partway along, with nothing low overhead
+    game.player.x = platform.x + platform.width / 2;
+    game.player.y = platform.y;
+
+    // Carried along, but standing still.
+    const start_x = game.player.x;
+    for (0..30) |i| {
+        game.updatePlaying(dt, testInput(false));
+        if (i > 0) try std.testing.expect(game.player.state == .idle);
+    }
+    try std.testing.expect(game.player.x > start_x + 20);
+
+    // Walking on it moves his legs.
+    var walk = testInput(false);
+    walk.move_x = 0.5; // full speed would carry him off the end
+    var frames_seen: u8 = 0;
+    for (0..15) |_| {
+        game.updatePlaying(dt, walk);
+        try std.testing.expect(game.player.state == .walking);
+        frames_seen |= @as(u8, 1) << @intCast(game.player.anim_frame);
+    }
+    try std.testing.expect(@popCount(frames_seen) > 1);
+
+    // One jump off it, one in mid-air, and no third.
+    var jump = testInput(false);
+    jump.jump_down = true;
+    for ([_]bool{ true, true, false }) |works| {
+        jump.jump_pressed = true;
+        game.updatePlaying(dt, jump);
+        try std.testing.expectEqual(works, game.player.vy < -300);
+        jump.jump_pressed = false;
+        for (0..15) |_| game.updatePlaying(dt, jump);
+        try std.testing.expect(!game.player.on_ground);
+    }
 }

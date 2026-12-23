@@ -96,6 +96,9 @@ pub const Player = struct {
     jump_buffer_timer: f32, // NEW: Remembers jump press before landing
     running: bool, // run modifier held *and* a direction pressed
     jump_impulse: f32, // impulse the current jump left the ground with
+    air_jump_ready: bool, // Double Jump: the mid-air jump hasn't been used since landing
+    air_jump_burst: rl.Vector2, // where the last mid-air jump happened
+    air_jump_burst_timer: f32,
 
     // Animation
     anim_frame: u8,
@@ -130,6 +133,9 @@ pub const Player = struct {
             .jump_buffer_timer = 0,
             .running = false,
             .jump_impulse = config.PLAYER_JUMP_IMPULSE,
+            .air_jump_ready = true,
+            .air_jump_burst = .{ .x = 0, .y = 0 },
+            .air_jump_burst_timer = 0,
             .anim_frame = 0,
             .anim_timer = 0,
             .lives = config.INITIAL_LIVES,
@@ -154,6 +160,7 @@ pub const Player = struct {
         self.jump_buffer_timer = 0;
         self.running = false;
         self.jump_impulse = config.PLAYER_JUMP_IMPULSE;
+        self.air_jump_ready = true;
         self.health = self.maxHealth();
         self.invincible_timer = 2.0; // Brief invincibility after respawn
     }
@@ -188,7 +195,13 @@ pub const Player = struct {
         self.jump_held = input.jump_down;
     }
 
+    /// Movement and collision with the level's tiles. Call updatePose afterwards, once
+    /// moving platforms have had their say in whether PM is on the ground.
     pub fn update(self: *Self, dt: f32, tilemap: *const Tilemap) void {
+        // Here rather than on landing, so moving platforms refresh it too.
+        if (self.on_ground) self.air_jump_ready = true;
+        if (self.air_jump_burst_timer > 0) self.air_jump_burst_timer -= dt;
+
         // Update invincibility
         if (self.invincible_timer > 0) {
             self.invincible_timer -= dt;
@@ -215,6 +228,13 @@ pub const Player = struct {
             self.state = .jumping;
             self.jump_buffer_timer = 0; // Consume the buffered jump
             self.coyote_timer = 0; // Consume coyote time
+        } else if (self.jump_buffer_timer > 0 and self.upgrades.has(.double_jump) and self.air_jump_ready) {
+            self.jump_impulse = config.PLAYER_JUMP_IMPULSE * config.AIR_JUMP_MULTIPLIER;
+            self.vy = -self.jump_impulse;
+            self.air_jump_ready = false;
+            self.jump_buffer_timer = 0;
+            self.air_jump_burst = .{ .x = self.x, .y = self.y };
+            self.air_jump_burst_timer = config.AIR_JUMP_BURST_TIME;
         }
 
         // Variable jump height - cut jump short if button released early.
@@ -234,12 +254,6 @@ pub const Player = struct {
 
         // Move and collide
         self.moveAndCollide(dt, tilemap);
-
-        // Update state
-        self.updateState();
-
-        // Update animation
-        self.updateAnimation(dt);
 
         // Check for falling off level bottom (death)
         if (self.y > tilemap.getLevelPixelHeight() + 50) {
@@ -331,6 +345,13 @@ pub const Player = struct {
         }
     }
 
+    /// Pick the sprite pose and advance its animation. Runs after moving platforms, or
+    /// PM would look like he is falling while he rides one.
+    pub fn updatePose(self: *Self, dt: f32) void {
+        self.updateState();
+        self.updateAnimation(dt);
+    }
+
     fn updateState(self: *Self) void {
         if (self.state == .dead) return;
 
@@ -384,6 +405,7 @@ pub const Player = struct {
         self.jump_impulse = config.PLAYER_JUMP_IMPULSE;
         self.vy = -config.PLAYER_JUMP_IMPULSE * config.PLAYER_BOUNCE_FACTOR;
         self.on_ground = false;
+        self.air_jump_ready = true;
         self.state = .stomping;
     }
 
@@ -440,6 +462,8 @@ pub const Player = struct {
     }
 
     pub fn render(self: *const Self, texture: rl.Texture2D) void {
+        self.renderAirJumpBurst();
+
         // Blinking effect when invincible
         if (self.invincible_timer > 0) {
             const blink: i32 = @as(i32, @intFromFloat(self.invincible_timer * 10)) & 1;
@@ -462,6 +486,25 @@ pub const Player = struct {
             0.0, // rotation
             rl.Color.white, // white tint = draw texture as-is
         );
+    }
+
+    /// A puff of pixels spreading out and down from where PM jumped in mid-air.
+    fn renderAirJumpBurst(self: *const Self) void {
+        if (self.air_jump_burst_timer <= 0) return;
+        const progress = 1.0 - self.air_jump_burst_timer / config.AIR_JUMP_BURST_TIME;
+        var color = config.upgradeColor(.double_jump);
+        color.a = @intFromFloat(255.0 * (1.0 - progress));
+
+        const count = 7;
+        for (0..count) |i| {
+            const side = @as(f32, @floatFromInt(i)) / (count - 1) * 2.0 - 1.0; // -1 to 1
+            rl.drawRectangleRec(.{
+                .x = self.air_jump_burst.x + side * (8.0 + 18.0 * progress) - 2.0,
+                .y = self.air_jump_burst.y + (1.0 - @abs(side) * 0.6) * 18.0 * progress - 2.0,
+                .width = 4,
+                .height = 4,
+            }, color);
+        }
     }
 
     pub fn renderHUD(self: *const Self, has_gamepad: bool, gamepad_name: ?[:0]const u8) void {
@@ -606,4 +649,65 @@ test "falling in a pit costs one life at once, even while invincible" {
     try std.testing.expect(player.invincible_timer > 0);
     player.update(1.0 / 60.0, &tilemap);
     try std.testing.expectEqual(config.INITIAL_LIVES - 1, player.lives);
+}
+
+/// Press jump, then let one frame pass. Returns whether that started a jump.
+fn testPressJump(player: *Player, tilemap: *const Tilemap) bool {
+    const before = player.vy;
+    player.jump_buffer_timer = 0.15;
+    player.jump_held = true;
+    player.update(1.0 / 60.0, tilemap);
+    player.jump_buffer_timer = 0; // don't let an unused press fire later
+    return player.vy < before - 100;
+}
+
+/// PM in mid-air, far from anything, with his coyote time over.
+fn testAirborne(player: *Player) void {
+    player.y = 300;
+    player.vy = 0;
+    player.on_ground = false;
+    player.coyote_timer = 0;
+}
+
+test "double jump gives one mid-air jump, refreshed by landing or a stomp" {
+    const tilemap = Tilemap.initDefault();
+    var player = Player.init();
+    testAirborne(&player);
+    try std.testing.expect(!testPressJump(&player, &tilemap)); // not without the upgrade
+
+    player.installUpgrade(.double_jump);
+    testAirborne(&player);
+    try std.testing.expect(testPressJump(&player, &tilemap));
+    try std.testing.expect(player.air_jump_burst_timer > 0);
+    testAirborne(&player);
+    try std.testing.expect(!testPressJump(&player, &tilemap)); // already used
+
+    // The jump off the ground isn't the mid-air one.
+    player.on_ground = true;
+    try std.testing.expect(testPressJump(&player, &tilemap));
+    testAirborne(&player);
+    try std.testing.expect(testPressJump(&player, &tilemap));
+    testAirborne(&player);
+    try std.testing.expect(!testPressJump(&player, &tilemap));
+
+    player.bounce();
+    testAirborne(&player);
+    try std.testing.expect(testPressJump(&player, &tilemap));
+
+    // Nor is a late jump just after walking off a ledge.
+    player.bounce();
+    testAirborne(&player);
+    player.coyote_timer = 0.05;
+    try std.testing.expect(testPressJump(&player, &tilemap));
+    try std.testing.expect(player.air_jump_ready);
+}
+
+test "high jump does not raise the mid-air jump" {
+    const tilemap = Tilemap.initDefault();
+    var player = Player.init();
+    player.installUpgrade(.double_jump);
+    player.installUpgrade(.high_jump);
+    testAirborne(&player);
+    try std.testing.expect(testPressJump(&player, &tilemap));
+    try std.testing.expectEqual(config.PLAYER_JUMP_IMPULSE * config.AIR_JUMP_MULTIPLIER, player.jump_impulse);
 }

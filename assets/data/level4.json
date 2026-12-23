@@ -4,6 +4,7 @@
         "kinds": "bug (red, 1 stomp, 100 pts) or beetle (green, 2 stomps, 200 pts)",
         "ai_types": "walker (default), jumper (intermittent jumping; beetles jump higher), charger (telegraphs then dashes at the player)",
         "moving_platforms": "axis horizontal|vertical, distance in tiles, speed in tiles/sec, phase 0..1",
+        "hackable": "optional platform flag; with the hack upgrade PM can launch the bugs on it; put bugs on every one",
         "server_door": "1x2-tile Server Room door; top-left tile coords; base must rest on a platform",
         "disk": "optional floppy disk; x/y is the tile it occupies, so its platform is at y + 1; upgrade is high_jump, extra_hp, hack or double_jump; needs a server_door"
     },
@@ -26,7 +27,7 @@
         { "x1": 2,  "x2": 12, "y": 144, "tile_type": "solid" },
         { "x1": 10, "x2": 20, "y": 140, "tile_type": "chip" },
         { "x1": 18, "x2": 28, "y": 136, "tile_type": "solid" },
-        { "x1": 26, "x2": 36, "y": 132, "tile_type": "capacitor", "sparks": true },
+        { "x1": 26, "x2": 36, "y": 132, "tile_type": "capacitor", "sparks": true, "hackable": true },
         { "x1": 34, "x2": 44, "y": 128, "tile_type": "solid" },
         { "x1": 42, "x2": 52, "y": 124, "tile_type": "chip" },
 
@@ -34,14 +35,14 @@
 
         { "x1": 2,  "x2": 12, "y": 116, "tile_type": "solid" },
         { "x1": 10, "x2": 20, "y": 112, "tile_type": "chip" },
-        { "x1": 18, "x2": 28, "y": 108, "tile_type": "solid", "sparks": true },
+        { "x1": 18, "x2": 28, "y": 108, "tile_type": "solid", "sparks": true, "hackable": true },
         { "x1": 26, "x2": 36, "y": 104, "tile_type": "capacitor" },
         { "x1": 34, "x2": 44, "y": 100, "tile_type": "solid" },
 
         { "x1": 46, "x2": 56, "y": 86, "tile_type": "solid" },
         { "x1": 44, "x2": 54, "y": 82, "tile_type": "chip", "sparks": true },
         { "x1": 36, "x2": 46, "y": 78, "tile_type": "solid" },
-        { "x1": 28, "x2": 38, "y": 74, "tile_type": "capacitor" },
+        { "x1": 28, "x2": 38, "y": 74, "tile_type": "capacitor", "hackable": true },
         { "x1": 20, "x2": 30, "y": 70, "tile_type": "solid", "sparks": true },
         { "x1": 12, "x2": 22, "y": 66, "tile_type": "chip" },
         { "x1": 4,  "x2": 14, "y": 62, "tile_type": "solid" },
@@ -50,13 +51,13 @@
 
         { "x1": 46, "x2": 56, "y": 54, "tile_type": "chip" },
         { "x1": 38, "x2": 48, "y": 50, "tile_type": "solid", "sparks": true },
-        { "x1": 30, "x2": 40, "y": 46, "tile_type": "capacitor" },
+        { "x1": 30, "x2": 40, "y": 46, "tile_type": "capacitor", "hackable": true },
         { "x1": 22, "x2": 32, "y": 42, "tile_type": "solid" },
         { "x1": 14, "x2": 24, "y": 38, "tile_type": "chip", "sparks": true },
         { "x1": 6,  "x2": 16, "y": 34, "tile_type": "solid" },
 
         { "x1": 4,  "x2": 14, "y": 18, "tile_type": "solid" },
-        { "x1": 12, "x2": 24, "y": 14, "tile_type": "chip", "sparks": true },
+        { "x1": 12, "x2": 24, "y": 14, "tile_type": "chip", "sparks": true, "hackable": true },
         { "x1": 20, "x2": 32, "y": 10, "tile_type": "solid" },
         { "x1": 24, "x2": 38, "y": 8,  "tile_type": "capacitor" }
     ],
@@ -91,14 +92,14 @@
         { "x": 16, "y": 65, "facing": "right", "speed": 1.5, "ai": "jumper" },
 
         { "x": 50, "y": 53, "facing": "right", "speed": 1.0 },
-        { "x": 34, "y": 45, "facing": "left",  "speed": 2.0, "ai": "jumper" },
+        { "x": 34, "y": 45, "facing": "left",  "speed": 2.0, "ai": "walker" },
         { "x": 26, "y": 41, "facing": "right", "speed": 1.5 },
 
-        { "x": 16, "y": 13, "facing": "left",  "speed": 2.0, "ai": "jumper" },
+        { "x": 16, "y": 13, "facing": "left",  "speed": 2.0, "ai": "walker" },
         { "x": 26, "y": 9,  "facing": "right", "speed": 1.5 },
 
         { "x": 33, "y": 147, "facing": "left",  "kind": "beetle", "ai": "charger" },
-        { "x": 30, "y": 131, "facing": "left",  "kind": "beetle", "ai": "jumper"  },
+        { "x": 30, "y": 131, "facing": "left",  "kind": "beetle", "ai": "walker"  },
         { "x": 22, "y": 107, "facing": "right", "kind": "beetle", "ai": "walker"  },
         { "x": 33, "y": 73,  "facing": "left",  "kind": "beetle", "ai": "charger" }
     ]

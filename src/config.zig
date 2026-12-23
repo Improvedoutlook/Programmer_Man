@@ -48,6 +48,10 @@ pub const PLAYER_RUN_JUMP_MULTIPLIER: f32 = 1.12;
 // ~121px walking and ~106px to ~152px running. Don't raise it: a fall of ~150px
 // is already a power stomp, so any higher makes every running jump a free one.
 pub const HIGH_JUMP_MULTIPLIER: f32 = 1.2;
+// Double Jump upgrade: strength of the mid-air jump. High Jump does not apply to it,
+// or PM would skip whole sections of Level 4.
+pub const AIR_JUMP_MULTIPLIER: f32 = 0.9;
+pub const AIR_JUMP_BURST_TIME: f32 = 0.3; // seconds the puff of pixels under his feet lasts
 pub const PLAYER_WALK_FRAME_TIME: f32 = 0.16; // seconds per walk-cycle frame
 pub const PLAYER_RUN_FRAME_TIME: f32 = 0.10; // faster legs to match the faster body
 
@@ -131,6 +135,18 @@ pub fn upgradeColor(upgrade: Upgrade) rl.Color {
 // Upgrade disk
 pub const DISK_BOB_HEIGHT: f32 = 3.0; // pixels either side of its rest position
 pub const TOAST_DURATION: f32 = 3.0; // seconds a toast message stays up
+
+// Hack upgrade (hack.zig)
+pub const HACK_RANGE: f32 = 200.0; // pixels from PM's center to the closest point of the platform
+pub const HACK_CHARGE_TIME: f32 = 0.35; // seconds between hacking a platform and the launch
+pub const HACK_COOLDOWN: f32 = 6.0; // seconds before the same platform can be hacked again
+pub const HACK_MISS_COOLDOWN: f32 = 1.0; // ...or this, if the hack caught nothing
+// How far above the platform a jumping bug is still caught. Keep it under 64: other
+// platforms sit 64 px above the hackable ones and overlap their columns.
+pub const HACK_CATCH_HEIGHT: f32 = 60.0;
+pub const HACK_LAUNCH_SPEED: f32 = 900.0; // pixels/second, straight up
+pub const HACK_LAUNCH_DRIFT: f32 = 160.0; // sideways pixels/second for a bug at the platform's edge
+pub const HACK_LAUNCH_TIME: f32 = 1.2; // seconds a launched bug flies before it is gone
 
 // Background parallax
 pub const BG_PARALLAX_FACTOR: f32 = 0.15; // Far background scrolls at 15% of camera speed

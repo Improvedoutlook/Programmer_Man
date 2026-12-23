@@ -13,6 +13,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const config = @import("config.zig");
 const controls = @import("controls.zig");
+const touch = @import("touch.zig");
 const Upgrade = @import("upgrades.zig").Upgrade;
 
 // --- Room layout (screen-space, no camera; the level's 800x600 framebuffer) ---
@@ -242,7 +243,7 @@ pub const ServerRoom = struct {
         self.renderTerminal(pal, time);
         self.renderPM(player_texture);
         self.renderHints(has_gamepad);
-        self.renderResultCard();
+        self.renderResultCard(has_gamepad);
     }
 
     /// Back-wall server racks with LED columns (chaotic flicker → ordered chase).
@@ -410,12 +411,13 @@ pub const ServerRoom = struct {
     }
 
     /// What the new upgrade does, shown while PM is at the kiosk that installed it.
-    fn renderResultCard(self: *const Self) void {
+    /// Hack is the one upgrade with a control of its own, so its card names it.
+    fn renderResultCard(self: *const Self, has_gamepad: bool) void {
         const disk = self.disk orelse return;
         if (self.install_state != .done or !self.inKioskZone()) return;
 
         const w: i32 = 420;
-        const h: i32 = 84;
+        const h: i32 = if (disk == .hack) 112 else 84;
         const cx: i32 = config.SCREEN_WIDTH / 2;
         const x = cx - w / 2;
         const y: i32 = 110;
@@ -425,6 +427,15 @@ pub const ServerRoom = struct {
         rl.drawRectangleLines(x, y, w, h, accent);
         drawCenteredText(disk.fileName(), cx, y + 14, 26, accent);
         drawCenteredText(disk.description(), cx, y + 50, 20, rl.Color.white);
+
+        if (disk == .hack) {
+            var buf: [96]u8 = undefined;
+            const control = if (touch.isActive())
+                "Tap a highlighted platform to hack it"
+            else
+                std.fmt.bufPrintZ(&buf, "Press {s} to hack", .{controls.getActionPrompt(.hack, has_gamepad)}) catch "";
+            drawCenteredText(control, cx, y + 80, 20, config.HUD_COLOR);
+        }
     }
 
     fn renderTerminal(self: *const Self, pal: Palette, time: f32) void {
@@ -593,6 +604,7 @@ fn testInput(submit: bool) controls.FrameInput {
         .submit_pressed = submit,
         .pause_pressed = false,
         .restart_pressed = false,
+        .hack_pressed = false,
         .has_gamepad = false,
         .gamepad_name = null,
     };

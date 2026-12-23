@@ -3,6 +3,7 @@
         "tile_types": "solid, chip, capacitor, trace — see tilemap.zig TileType enum",
         "kinds": "bug (red, 1 stomp, 100 pts) or beetle (green, 2 stomps, 200 pts)",
         "ai_types": "walker (default), jumper (intermittent jumping; beetles jump higher), charger (telegraphs then dashes at the player)",
+        "hackable": "optional platform flag; with the hack upgrade PM can launch the bugs on it; put bugs on every one",
         "server_door": "1x2-tile Server Room door; top-left tile coords; base must rest on a platform",
         "disk": "optional floppy disk; x/y is the tile it occupies, so its platform is at y + 1; upgrade is high_jump, extra_hp, hack or double_jump; needs a server_door"
     },
@@ -36,22 +37,22 @@
         { "x1": 27,  "x2": 34,  "y": 19, "tile_type": "solid" },
 
         { "x1": 34,  "x2": 42,  "y": 31, "tile_type": "chip" },
-        { "x1": 40,  "x2": 48,  "y": 27, "tile_type": "solid",     "sparks": true },
+        { "x1": 40,  "x2": 48,  "y": 27, "tile_type": "solid",     "sparks": true, "hackable": true },
         { "x1": 46,  "x2": 53,  "y": 23, "tile_type": "capacitor" },
         { "x1": 52,  "x2": 59,  "y": 19, "tile_type": "solid",     "sparks": true },
 
         { "x1": 58,  "x2": 66,  "y": 31, "tile_type": "solid" },
-        { "x1": 64,  "x2": 72,  "y": 27, "tile_type": "chip",      "sparks": true },
+        { "x1": 64,  "x2": 72,  "y": 27, "tile_type": "chip",      "sparks": true, "hackable": true },
         { "x1": 70,  "x2": 77,  "y": 23, "tile_type": "solid" },
         { "x1": 76,  "x2": 82,  "y": 19, "tile_type": "capacitor", "sparks": true },
 
         { "x1": 82,  "x2": 90,  "y": 31, "tile_type": "solid" },
-        { "x1": 88,  "x2": 96,  "y": 27, "tile_type": "chip",      "sparks": true },
+        { "x1": 88,  "x2": 96,  "y": 27, "tile_type": "chip",      "sparks": true, "hackable": true },
         { "x1": 94,  "x2": 101, "y": 23, "tile_type": "solid" },
-        { "x1": 100, "x2": 107, "y": 19, "tile_type": "capacitor", "sparks": true },
+        { "x1": 100, "x2": 107, "y": 19, "tile_type": "capacitor", "sparks": true, "hackable": true },
 
         { "x1": 106, "x2": 114, "y": 15, "tile_type": "chip" },
-        { "x1": 112, "x2": 120, "y": 11, "tile_type": "solid",     "sparks": true },
+        { "x1": 112, "x2": 120, "y": 11, "tile_type": "solid",     "sparks": true, "hackable": true },
         { "x1": 113, "x2": 120, "y": 8,  "tile_type": "capacitor" }
     ],
     "decorations": [
@@ -75,17 +76,17 @@
         { "x": 30,  "y": 18, "facing": "left",  "speed": 2.0 },
 
         { "x": 37,  "y": 30, "facing": "right", "speed": 1.0 },
-        { "x": 43,  "y": 26, "facing": "left",  "speed": 1.5, "ai": "jumper" },
+        { "x": 43,  "y": 26, "facing": "left",  "speed": 1.5, "ai": "walker" },
         { "x": 49,  "y": 22, "facing": "right", "speed": 1.0 },
         { "x": 55,  "y": 18, "facing": "left",  "speed": 2.0, "ai": "jumper" },
 
         { "x": 61,  "y": 30, "facing": "right", "speed": 1.0 },
-        { "x": 67,  "y": 26, "facing": "left",  "speed": 1.5, "ai": "jumper" },
+        { "x": 67,  "y": 26, "facing": "left",  "speed": 1.5, "ai": "walker" },
         { "x": 73,  "y": 22, "facing": "right", "speed": 1.5 },
         { "x": 79,  "y": 18, "facing": "left",  "speed": 2.0, "ai": "jumper" },
 
         { "x": 85,  "y": 30, "facing": "right", "speed": 1.0 },
-        { "x": 91,  "y": 26, "facing": "left",  "speed": 2.0, "ai": "jumper" },
+        { "x": 91,  "y": 26, "facing": "left",  "speed": 2.0, "ai": "walker" },
         { "x": 97,  "y": 22, "facing": "right", "speed": 1.5, "ai": "jumper" },
         { "x": 103, "y": 18, "facing": "left",  "speed": 2.0 },
 

@@ -7,6 +7,7 @@
 //!   * Hold & swipe left  -> walk left  (for as long as the finger stays left)
 //!   * Hold & swipe right -> walk right
 //!   * ...push the swipe further out -> run (the modifier the pad puts on X)
+//!   * Tap the highlighted platform  -> hack it (needs the hack upgrade)
 //!
 //! Movement is a "relative joystick": each finger remembers where it first
 //! touched down, and the character runs in the direction the finger has since
@@ -21,6 +22,9 @@
 //! only known on release, the jump fires on lift — but to keep jumps full
 //! height (the player physics use a held-jump flag for variable height,
 //! player.zig) the held flag is latched on for a short window after the tap.
+//!
+//! A hack has a visible target to aim at, so it needs no such wait: it fires the
+//! moment the finger lands, and that finger then does nothing else until it lifts.
 //!
 //! A small pause button is kept top-right; a touch that starts on it pauses
 //! rather than moving/jumping. While the pause menu is up the gestures change
@@ -56,13 +60,15 @@ const jump_hold_window: f32 = 0.35; // how long the jump flag stays latched afte
 // fullscreen button (very top-right corner of the canvas).
 const pause_rect = rl.Rectangle{ .x = GW - 64 - 70, .y = 16, .width = 64, .height = 48 };
 
+const hack_padding: f32 = 24; // extra reach around the hack target, on every side
+
 // RESUME button on the pause menu, in the strip the controls list leaves free
 // at the bottom (see game.zig's PAUSE_VIEW_BOTTOM).
 const resume_rect = rl.Rectangle{ .x = GW / 2 - 90, .y = GH - 62, .width = 180, .height = 46 };
 
 // --- Per-finger tracking ----------------------------------------------------
 // `scroll` and `resume_btn` only occur while the pause menu is up.
-const Kind = enum { pending, move, pause, scroll, resume_btn };
+const Kind = enum { pending, move, pause, hack, scroll, resume_btn };
 
 const Tracked = struct {
     id: i32 = -1,
@@ -87,11 +93,36 @@ var run_held: bool = false;
 var jump_pressed: bool = false; // rising edge: a tap lifted this frame
 var jump_hold_timer: f32 = 0; // > 0 => report jump as held (full-height jumps)
 var pause_pressed: bool = false; // rising edge: a finger landed on the pause button
+var hack_pressed: bool = false; // rising edge: a finger landed on the hack target
 var pause_active: bool = false; // a finger is currently on the pause button (for highlight)
 var resume_active: bool = false; // ...likewise for the pause menu's RESUME button
 var fresh_tap: bool = false; // a brand-new finger touched down this frame (menus)
 var drag_dy: f32 = 0; // vertical finger travel this frame (pause-menu scrolling)
 var paused_ui: bool = false; // pause menu on screen (set by render, read next frame)
+var hack_target: ?rl.Rectangle = null; // on-screen hack target (set by Game, read next frame)
+
+/// Tell touch which part of the screen is the hack target, or null for none. Call
+/// at the end of every Game update; the next frame's update() reads it.
+pub fn setHackTarget(rect: ?rl.Rectangle) void {
+    if (is_web) hack_target = rect;
+}
+
+/// What a finger landing at `p` is for. Buttons win over a hack target beneath them.
+/// On the pause menu a finger presses a button or scrolls, never moves or jumps.
+fn kindForNewFinger(p: Vec, paused: bool, target: ?rl.Rectangle) Kind {
+    if (rl.checkCollisionPointRec(p, pause_rect)) return .pause;
+    if (paused) return if (rl.checkCollisionPointRec(p, resume_rect)) .resume_btn else .scroll;
+    if (target) |rect| {
+        const padded = rl.Rectangle{
+            .x = rect.x - hack_padding,
+            .y = rect.y - hack_padding,
+            .width = rect.width + hack_padding * 2,
+            .height = rect.height + hack_padding * 2,
+        };
+        if (rl.checkCollisionPointRec(p, padded)) return .hack;
+    }
+    return .pending;
+}
 
 fn findTracked(id: i32) ?*Tracked {
     for (&tracked) |*t| {
@@ -118,6 +149,7 @@ pub fn update() void {
     // Reset per-frame edges; decay the latched jump-hold window.
     jump_pressed = false;
     pause_pressed = false;
+    hack_pressed = false;
     fresh_tap = false;
     drag_dy = 0;
     if (jump_hold_timer > 0) jump_hold_timer = @max(0, jump_hold_timer - dt);
@@ -141,8 +173,7 @@ pub fn update() void {
                 if (tt == t) seen_this_frame[k] = true;
             }
         } else {
-            // New finger down. While the pause menu is up a finger is either a
-            // button press or a scroll drag — never a move or a jump.
+            // New finger down.
             fresh_tap = true;
             const slot = freeSlot() orelse continue;
             slot.* = .{
@@ -152,14 +183,7 @@ pub fn update() void {
                 .last = p,
                 .prev = p,
                 .start_time = now,
-                .kind = if (rl.checkCollisionPointRec(p, pause_rect))
-                    .pause
-                else if (!paused_ui)
-                    .pending
-                else if (rl.checkCollisionPointRec(p, resume_rect))
-                    .resume_btn
-                else
-                    .scroll,
+                .kind = kindForNewFinger(p, paused_ui, hack_target),
             };
             for (&tracked, 0..) |*tt, k| {
                 if (tt == slot) seen_this_frame[k] = true;
@@ -167,6 +191,7 @@ pub fn update() void {
             if (slot.kind == .pause or slot.kind == .resume_btn) {
                 pause_pressed = true; // fire pause/resume immediately on press
             }
+            if (slot.kind == .hack) hack_pressed = true; // likewise
         }
     }
 
@@ -246,6 +271,10 @@ pub fn isJumpPressed() bool {
 }
 pub fn isPausePressed() bool {
     return is_web and pause_pressed;
+}
+/// True on the frame a finger lands on the hack target.
+pub fn isHackPressed() bool {
+    return is_web and hack_pressed;
 }
 
 /// Pixels a finger dragged vertically this frame while the pause menu is up
@@ -363,4 +392,21 @@ fn drawButton(rect: rl.Rectangle, label: [:0]const u8, held: bool) void {
         fs,
         rl.Color.white,
     );
+}
+
+test "a new finger hacks only on the target, and buttons come first" {
+    const target = rl.Rectangle{ .x = 300, .y = 300, .width = 128, .height = 16 };
+    try std.testing.expectEqual(Kind.hack, kindForNewFinger(.{ .x = 350, .y = 305 }, false, target));
+    try std.testing.expectEqual(Kind.hack, kindForNewFinger(.{ .x = 280, .y = 280 }, false, target)); // padding
+    try std.testing.expectEqual(Kind.pending, kindForNewFinger(.{ .x = 270, .y = 305 }, false, target));
+    try std.testing.expectEqual(Kind.pending, kindForNewFinger(.{ .x = 350, .y = 305 }, false, null));
+
+    // A target underneath the pause button.
+    const on_pause = Vec{ .x = pause_rect.x + 10, .y = pause_rect.y + 10 };
+    try std.testing.expectEqual(Kind.pause, kindForNewFinger(on_pause, false, pause_rect));
+
+    // The pause menu ignores a stale target.
+    try std.testing.expectEqual(Kind.scroll, kindForNewFinger(.{ .x = 350, .y = 305 }, true, target));
+    const on_resume = Vec{ .x = resume_rect.x + 10, .y = resume_rect.y + 10 };
+    try std.testing.expectEqual(Kind.resume_btn, kindForNewFinger(on_resume, true, resume_rect));
 }

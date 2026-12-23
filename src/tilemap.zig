@@ -745,6 +745,8 @@ const JsonPlatform = struct {
     y: i32,
     tile_type: []const u8,
     sparks: bool = false,
+    // Marked for the hack upgrade: PM can launch the bugs standing on it.
+    hackable: bool = false,
 };
 const JsonDecoration = struct {
     x1: i32,
@@ -841,6 +843,15 @@ pub const DiskSpawn = struct {
     upgrade: upgrades.Upgrade,
 };
 
+pub const MAX_HACK_PADS: usize = 16;
+
+/// A platform marked `hackable`, in tiles. `x2` is exclusive, as in the JSON.
+pub const HackPadSpawn = struct {
+    x1: i32,
+    x2: i32,
+    y: i32,
+};
+
 pub const LevelData = struct {
     player_spawn_x: i32,
     player_spawn_y: i32,
@@ -856,6 +867,8 @@ pub const LevelData = struct {
     server_door_y: i32,
     has_server_door: bool,
     disk: ?DiskSpawn,
+    hack_pads: [MAX_HACK_PADS]HackPadSpawn,
+    hack_pad_count: usize,
 };
 
 fn jsonAiType(name: []const u8) AiType {
@@ -943,6 +956,8 @@ fn parseLevelJson(tilemap: *Tilemap, alloc: std.mem.Allocator, json_bytes: []con
         .server_door_y = 0,
         .has_server_door = false,
         .disk = null,
+        .hack_pads = undefined,
+        .hack_pad_count = 0,
     };
 
     // Optional Server Room door
@@ -993,6 +1008,14 @@ fn parseLevelJson(tilemap: *Tilemap, alloc: std.mem.Allocator, json_bytes: []con
             };
             result.spark_count += 1;
         }
+    }
+
+    // Collect the platforms marked for the hack upgrade (capped at MAX_HACK_PADS).
+    for (level.platforms) |p| {
+        if (!p.hackable) continue;
+        if (result.hack_pad_count >= MAX_HACK_PADS) break;
+        result.hack_pads[result.hack_pad_count] = .{ .x1 = p.x1, .x2 = p.x2, .y = p.y };
+        result.hack_pad_count += 1;
     }
 
     // Collect moving platforms (capped at MAX_MOVING_PLATFORMS).
@@ -1134,5 +1157,26 @@ test "every shipped level has its disk resting on a platform" {
         try std.testing.expectEqual(level.upgrade, disk.upgrade);
         try std.testing.expect(!tilemap.isSolid(disk.tile_x, disk.tile_y));
         try std.testing.expect(tilemap.isSolid(disk.tile_x, disk.tile_y + 1));
+    }
+}
+
+test "Levels 3 and 4 have hackable platforms, each with a bug on it" {
+    const expected = [_]struct { path: []const u8, pads: usize }{
+        .{ .path = "assets/data/level1.json", .pads = 0 },
+        .{ .path = "assets/data/level2.json", .pads = 0 },
+        .{ .path = "assets/data/level3.json", .pads = 5 },
+        .{ .path = "assets/data/level4.json", .pads = 5 },
+    };
+    for (expected) |level| {
+        var tilemap = Tilemap.initDefault();
+        const data = try loadLevelFromJson(&tilemap, level.path);
+        try std.testing.expectEqual(level.pads, data.hack_pad_count);
+        for (data.hack_pads[0..data.hack_pad_count]) |pad| {
+            var bugs: usize = 0;
+            for (data.bug_spawns[0..data.bug_count]) |bug| {
+                if (bug.tile_y == pad.y - 1 and bug.tile_x >= pad.x1 and bug.tile_x < pad.x2) bugs += 1;
+            }
+            try std.testing.expect(bugs > 0);
+        }
     }
 }

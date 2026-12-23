@@ -1,7 +1,8 @@
 //! Server Room scene — a small single-screen sub-scene the player enters through
 //! the in-level door. PM walks left/right (no gravity, no hazards), runs the
-//! optimizing script (`optimize.sh`) at the room terminal, and returns to the
-//! level exactly where he left it.
+//! optimizing script (`optimize.sh`) at the room terminal, installs the level's
+//! upgrade disk at the kiosk by the door, and returns to the level exactly where
+//! he left it.
 //!
 //! The scene is deliberately self-contained: fixed-capacity, no allocation, and
 //! it never reaches into the Tilemap. Its rack LEDs flicker chaotically while the
@@ -12,6 +13,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const config = @import("config.zig");
 const controls = @import("controls.zig");
+const Upgrade = @import("upgrades.zig").Upgrade;
 
 // --- Room layout (screen-space, no camera; the level's 800x600 framebuffer) ---
 const FLOOR_Y: f32 = 500.0; // PM's feet rest on this line
@@ -19,6 +21,8 @@ const PM_MIN_X: f32 = 40.0;
 const PM_MAX_X: f32 = 740.0;
 const DOOR_ZONE_MAX_X: f32 = 90.0; // PM is "at the door" left of this
 const TERMINAL_ZONE_MIN_X: f32 = 560.0; // PM is "at the terminal" right of this
+const KIOSK_ZONE_MIN_X: f32 = 95.0; // PM is "at the kiosk" between these two
+const KIOSK_ZONE_MAX_X: f32 = 190.0;
 
 // PM sprite draw size (front-facing idle frame, scaled up from the sheet frame).
 const PM_H: f32 = 80.0;
@@ -40,7 +44,14 @@ const term_green = rl.Color{ .r = 0, .g = 255, .b = 128, .a = 255 };
 const term_dim = rl.Color{ .r = 0, .g = 90, .b = 50, .a = 255 };
 
 pub const ScriptState = enum { idle, running, done };
-pub const RoomEvent = enum { none, script_finished, exit_requested };
+pub const InstallState = enum { idle, installing, done };
+
+/// What happened in the room this frame. Any combination can be set at once.
+pub const RoomEvents = struct {
+    script_finished: bool = false,
+    upgrade_installed: ?Upgrade = null,
+    exit_requested: bool = false,
+};
 
 /// The scrolling output of `optimize.sh`, revealed one line at a time.
 const script_lines = [_][:0]const u8{
@@ -115,11 +126,15 @@ pub const ServerRoom = struct {
     script_state: ScriptState,
     script_timer: f32,
     lines_shown: usize,
+    disk: ?Upgrade, // the disk PM brought in, or null if he has none
+    install_state: InstallState,
+    install_timer: f32,
 
     const Self = @This();
 
-    /// PM starts just inside the left-edge door, facing into the room.
-    pub fn enter(variant: u8) Self {
+    /// PM starts just inside the left-edge door, facing into the room. A room that
+    /// is `already_optimized` opens with the script finished, so it can't run again.
+    pub fn enter(variant: u8, already_optimized: bool, carried: ?Upgrade) Self {
         return .{
             .variant = variant,
             .pm_x = 60.0,
@@ -127,9 +142,12 @@ pub const ServerRoom = struct {
             .moving = false,
             .anim_frame = 0,
             .anim_timer = 0,
-            .script_state = .idle,
+            .script_state = if (already_optimized) .done else .idle,
             .script_timer = 0,
-            .lines_shown = 0,
+            .lines_shown = if (already_optimized) script_lines.len else 0,
+            .disk = carried,
+            .install_state = .idle,
+            .install_timer = 0,
         };
     }
 
@@ -141,7 +159,13 @@ pub const ServerRoom = struct {
         return self.pm_x >= TERMINAL_ZONE_MIN_X;
     }
 
-    pub fn update(self: *Self, dt: f32, input: controls.FrameInput) RoomEvent {
+    fn inKioskZone(self: *const Self) bool {
+        return self.pm_x >= KIOSK_ZONE_MIN_X and self.pm_x <= KIOSK_ZONE_MAX_X;
+    }
+
+    pub fn update(self: *Self, dt: f32, input: controls.FrameInput) RoomEvents {
+        var events = RoomEvents{};
+
         // Walk left/right — no gravity, no jumping, clamped to the room.
         if (input.move_x < 0) self.facing_right = false;
         if (input.move_x > 0) self.facing_right = true;
@@ -171,22 +195,35 @@ pub const ServerRoom = struct {
                     self.lines_shown += 1;
                 } else {
                     self.script_state = .done;
-                    return .script_finished; // fired exactly once
+                    events.script_finished = true; // fired exactly once
                 }
             }
         }
 
-        // Interactions (door exit takes priority over the terminal).
+        // The install keeps going wherever PM is in the room.
+        if (self.install_state == .installing) {
+            self.install_timer += dt;
+            if (self.install_timer >= config.DISK_INSTALL_TIME) {
+                self.install_state = .done;
+                events.upgrade_installed = self.disk; // fired exactly once
+            }
+        }
+
+        // Interactions. The door, kiosk, and terminal zones never overlap.
         if (input.submit_pressed) {
-            if (self.inDoorZone()) return .exit_requested;
-            if (self.inTerminalZone() and self.script_state == .idle) {
+            if (self.inDoorZone()) {
+                events.exit_requested = true;
+            } else if (self.inKioskZone() and self.disk != null and self.install_state == .idle) {
+                self.install_state = .installing;
+                self.install_timer = 0;
+            } else if (self.inTerminalZone() and self.script_state == .idle) {
                 self.script_state = .running;
                 self.script_timer = 0;
                 self.lines_shown = 1; // "$ ./optimize.sh" shows immediately
             }
         }
 
-        return .none;
+        return events;
     }
 
     pub fn render(self: *const Self, player_texture: ?rl.Texture2D, time: f32, has_gamepad: bool) void {
@@ -201,9 +238,11 @@ pub const ServerRoom = struct {
         self.renderDecor(pal, time, chaos);
         self.renderRacks(pal, time, chaos);
         self.renderDoor(pal);
+        self.renderKiosk(pal, time);
         self.renderTerminal(pal, time);
         self.renderPM(player_texture);
         self.renderHints(has_gamepad);
+        self.renderResultCard();
     }
 
     /// Back-wall server racks with LED columns (chaotic flicker → ordered chase).
@@ -315,6 +354,79 @@ pub const ServerRoom = struct {
         rl.drawText(label, x + @divTrunc(w - lw, 2), y - 14, size, pal.accent);
     }
 
+    /// The upgrade terminal, in the gap between the door and the first rack. Its
+    /// screen sits higher than PM's head so he never hides it while using it.
+    fn renderKiosk(self: *const Self, pal: Palette, time: f32) void {
+        const x: i32 = 104;
+        const w: i32 = 52;
+        const cx = x + @divTrunc(w, 2);
+        const floor: i32 = @intFromFloat(FLOOR_Y);
+        const body_y: i32 = 416;
+
+        const casing = rl.Color{ .r = 30, .g = 34, .b = 40, .a = 255 };
+        const dark = rl.Color{ .r = 8, .g = 12, .b = 10, .a = 255 };
+        const trim = rl.Color{ .r = pal.accent.r, .g = pal.accent.g, .b = pal.accent.b, .a = 120 };
+
+        // Body, with the disk slot in its face.
+        rl.drawRectangle(x, body_y, w, floor - body_y, casing);
+        rl.drawRectangleLines(x, body_y, w, floor - body_y, trim);
+        rl.drawRectangle(cx - 14, body_y + 14, 28, 6, dark);
+
+        // The screen overhangs the body a little to fit its longest message.
+        const screen_w: i32 = 68;
+        const screen_h: i32 = 36;
+        const screen_x = cx - @divTrunc(screen_w, 2);
+        const screen_y = body_y - screen_h;
+        rl.drawRectangle(screen_x, screen_y, screen_w, screen_h, casing);
+        rl.drawRectangle(screen_x + 2, screen_y + 2, screen_w - 4, screen_h - 4, dark);
+        rl.drawRectangleLines(screen_x, screen_y, screen_w, screen_h, trim);
+        drawCenteredText("UPGRADE", cx, screen_y - 14, 10, pal.accent);
+
+        const disk = self.disk orelse {
+            drawCenteredText("NO DISK", cx, screen_y + 13, 10, term_dim);
+            return;
+        };
+        const disk_color = config.upgradeColor(disk);
+
+        switch (self.install_state) {
+            .idle => if (@sin(time * 6.0) > 0.0) {
+                drawCenteredText("INSERT", cx, screen_y + 7, 10, disk_color);
+                drawCenteredText("DISK", cx, screen_y + 19, 10, disk_color);
+            },
+            .installing => {
+                const bar_w: i32 = screen_w - 16;
+                const progress = @min(self.install_timer / config.DISK_INSTALL_TIME, 1.0);
+                const fill: i32 = @intFromFloat(progress * @as(f32, @floatFromInt(bar_w - 4)));
+                rl.drawRectangleLines(screen_x + 8, screen_y + 12, bar_w, 12, disk_color);
+                rl.drawRectangle(screen_x + 10, screen_y + 14, fill, 8, disk_color);
+            },
+            .done => drawCenteredText("INSTALLED", cx, screen_y + 13, 10, term_green),
+        }
+
+        // The inserted disk's edge, showing in the slot.
+        if (self.install_state != .idle) {
+            rl.drawRectangle(cx - 11, body_y + 16, 22, 2, disk_color);
+        }
+    }
+
+    /// What the new upgrade does, shown while PM is at the kiosk that installed it.
+    fn renderResultCard(self: *const Self) void {
+        const disk = self.disk orelse return;
+        if (self.install_state != .done or !self.inKioskZone()) return;
+
+        const w: i32 = 420;
+        const h: i32 = 84;
+        const cx: i32 = config.SCREEN_WIDTH / 2;
+        const x = cx - w / 2;
+        const y: i32 = 110;
+        const accent = config.upgradeColor(disk);
+
+        rl.drawRectangle(x, y, w, h, rl.Color{ .r = 8, .g = 12, .b = 16, .a = 235 });
+        rl.drawRectangleLines(x, y, w, h, accent);
+        drawCenteredText(disk.fileName(), cx, y + 14, 26, accent);
+        drawCenteredText(disk.description(), cx, y + 50, 20, rl.Color.white);
+    }
+
     fn renderTerminal(self: *const Self, pal: Palette, time: f32) void {
         // Desk + monitor at the right side of the room.
         const desk_x: i32 = 520;
@@ -382,14 +494,30 @@ pub const ServerRoom = struct {
     fn renderHints(self: *const Self, has_gamepad: bool) void {
         const prompt = controls.getActionPrompt(.submit, has_gamepad);
 
+        // Don't send PM back to the level while he still has a disk to install.
         if (self.script_state == .done) {
-            drawCenteredHint("System updated! Return to the level", 40);
+            const disk_pending = self.disk != null and self.install_state != .done;
+            drawCenteredHint(if (!disk_pending)
+                "System updated! Return to the level"
+            else if (self.install_state == .installing)
+                "System updated! Wait for the upgrade to install"
+            else
+                "System updated! Insert your disk at the upgrade terminal", 40);
         }
 
         if (self.inDoorZone()) {
             var buf: [128]u8 = undefined;
-            const hint = std.fmt.bufPrintZ(&buf, "Press {s} to exit", .{prompt}) catch "Press to exit";
+            const hint = if (self.install_state == .installing)
+                std.fmt.bufPrintZ(&buf, "Press {s} to exit and cancel the install", .{prompt}) catch "Press to exit"
+            else
+                std.fmt.bufPrintZ(&buf, "Press {s} to exit", .{prompt}) catch "Press to exit";
             drawCenteredHint(hint, 120);
+        } else if (self.inKioskZone() and self.install_state == .idle) {
+            if (self.disk) |disk| {
+                var buf: [128]u8 = undefined;
+                const hint = std.fmt.bufPrintZ(&buf, "Press {s} to insert {s}", .{ prompt, disk.fileName() }) catch "Press to insert the disk";
+                drawCenteredHint(hint, 120);
+            }
         } else if (self.inTerminalZone() and self.script_state == .idle) {
             var buf: [128]u8 = undefined;
             const hint = std.fmt.bufPrintZ(&buf, "Press {s} to run optimize.sh", .{prompt}) catch "Press to run optimize.sh";
@@ -434,6 +562,10 @@ fn drawFan(cx: i32, cy: i32, radius: i32, time: f32, accent: rl.Color) void {
     rl.drawCircle(cx, cy, 5, rl.Color{ .r = 170, .g = 188, .b = 204, .a = 210 });
 }
 
+fn drawCenteredText(text: [:0]const u8, cx: i32, y: i32, size: i32, color: rl.Color) void {
+    rl.drawText(text, cx - @divTrunc(rl.measureText(text, size), 2), y, size, color);
+}
+
 /// Screen-space hint box (dark rounded background + centered text), matching the
 /// in-level hint style.
 fn drawCenteredHint(text: [:0]const u8, y: i32) void {
@@ -446,4 +578,91 @@ fn drawCenteredHint(text: [:0]const u8, y: i32) void {
     bg.a = 180;
     rl.drawRectangle(x - pad, y - 5, tw + pad * 2, 30, bg);
     rl.drawText(text, x, y, fs, config.HUD_COLOR);
+}
+
+const AT_DOOR: f32 = 60.0;
+const AT_KIOSK: f32 = 140.0;
+const AT_TERMINAL: f32 = 600.0;
+
+fn testInput(submit: bool) controls.FrameInput {
+    return .{
+        .move_x = 0,
+        .jump_pressed = false,
+        .jump_down = false,
+        .run_down = false,
+        .submit_pressed = submit,
+        .pause_pressed = false,
+        .restart_pressed = false,
+        .has_gamepad = false,
+        .gamepad_name = null,
+    };
+}
+
+/// Press submit at `x`, then let `seconds` pass. Counts the events along the way.
+fn testVisit(room: *ServerRoom, x: f32, seconds: f32) struct { scripts: u32, installs: u32, exits: u32 } {
+    const dt: f32 = 1.0 / 60.0;
+    var scripts: u32 = 0;
+    var installs: u32 = 0;
+    var exits: u32 = 0;
+    var elapsed: f32 = 0;
+    room.pm_x = x;
+    while (elapsed < seconds) : (elapsed += dt) {
+        const events = room.update(dt, testInput(elapsed == 0));
+        if (events.script_finished) scripts += 1;
+        if (events.upgrade_installed != null) installs += 1;
+        if (events.exit_requested) exits += 1;
+    }
+    return .{ .scripts = scripts, .installs = installs, .exits = exits };
+}
+
+test "an already optimized room never finishes the script again" {
+    var room = ServerRoom.enter(0, true, .hack);
+    try std.testing.expectEqual(ScriptState.done, room.script_state);
+    try std.testing.expectEqual(script_lines.len, room.lines_shown);
+
+    const seen = testVisit(&room, AT_TERMINAL, 10.0);
+    try std.testing.expectEqual(@as(u32, 0), seen.scripts);
+    try std.testing.expectEqual(ScriptState.done, room.script_state);
+}
+
+test "a full install is reported exactly once, and the kiosk won't take the disk again" {
+    var room = ServerRoom.enter(0, false, .hack);
+    try std.testing.expectEqual(@as(u32, 0), testVisit(&room, AT_KIOSK, config.DISK_INSTALL_TIME - 0.1).installs);
+    try std.testing.expectEqual(InstallState.installing, room.install_state);
+
+    // Submitting again near the end must not restart it.
+    try std.testing.expectEqual(@as(u32, 1), testVisit(&room, AT_KIOSK, 0.2).installs);
+    try std.testing.expectEqual(@as(u32, 0), testVisit(&room, AT_KIOSK, 5.0).installs);
+    try std.testing.expectEqual(InstallState.done, room.install_state);
+}
+
+test "script finish, install finish, and exit are all reported on the same frame" {
+    var room = ServerRoom.enter(0, false, .extra_hp);
+    room.script_state = .running;
+    room.lines_shown = script_lines.len;
+    room.script_timer = config.SCRIPT_LINE_INTERVAL;
+    room.install_state = .installing;
+    room.install_timer = config.DISK_INSTALL_TIME;
+    room.pm_x = AT_DOOR;
+
+    const events = room.update(0.01, testInput(true));
+    try std.testing.expect(events.script_finished);
+    try std.testing.expectEqual(@as(?Upgrade, .extra_hp), events.upgrade_installed);
+    try std.testing.expect(events.exit_requested);
+}
+
+test "script and install run side by side" {
+    var room = ServerRoom.enter(0, false, .extra_hp);
+    _ = testVisit(&room, AT_KIOSK, 0.5);
+    const seen = testVisit(&room, AT_TERMINAL, 10.0);
+    try std.testing.expectEqual(@as(u32, 1), seen.installs);
+    try std.testing.expectEqual(@as(u32, 1), seen.scripts);
+}
+
+test "submit at the kiosk with no disk does nothing" {
+    var room = ServerRoom.enter(0, false, null);
+    const seen = testVisit(&room, AT_KIOSK, 5.0);
+    try std.testing.expectEqual(@as(u32, 0), seen.scripts + seen.installs + seen.exits);
+    try std.testing.expectEqual(InstallState.idle, room.install_state);
+    try std.testing.expectEqual(ScriptState.idle, room.script_state);
 }

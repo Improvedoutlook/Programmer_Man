@@ -191,6 +191,7 @@ test "calculateScale preserves aspect ratio" {
 test {
     _ = @import("controls.zig");
     _ = @import("game.zig");
+    _ = @import("serverroom.zig");
     _ = @import("tilemap.zig");
     _ = @import("upgrades.zig");
 }

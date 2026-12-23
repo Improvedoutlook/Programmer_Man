@@ -169,7 +169,7 @@ starts empty and `add` is idempotent. Every file with tests must be listed in th
 
 ---
 
-### Phase 2 — The upgrade terminal
+### Phase 2 — The upgrade terminal (DONE)
 
 **Goal:** PM can install a carried disk in the Server Room.
 

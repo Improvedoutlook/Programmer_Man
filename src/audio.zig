@@ -27,9 +27,11 @@ var sfx_loaded: bool = false;
 var pow_sound: rl.Sound = undefined;
 var pow_loaded: bool = false;
 
-// Upgrade disk pickup jingle, also synthesized (see generateDiskPickupWave).
+// Upgrade disk jingles, also synthesized (see generateJingleWave).
 var disk_pickup_sound: rl.Sound = undefined;
 var disk_pickup_loaded: bool = false;
+var upgrade_installed_sound: rl.Sound = undefined;
+var upgrade_installed_loaded: bool = false;
 
 const sfx_paths = [SFX_COUNT][:0]const u8{
     "assets/audio/jump.wav",
@@ -54,10 +56,15 @@ pub fn loadSfx() void {
     rl.unloadWave(pow_wave);
     pow_loaded = true;
 
-    const disk_wave = generateDiskPickupWave();
+    const disk_wave = generateJingleWave(disk_pickup_jingle);
     disk_pickup_sound = rl.loadSoundFromWave(disk_wave);
     rl.unloadWave(disk_wave);
     disk_pickup_loaded = true;
+
+    const installed_wave = generateJingleWave(upgrade_installed_jingle);
+    upgrade_installed_sound = rl.loadSoundFromWave(installed_wave);
+    rl.unloadWave(installed_wave);
+    upgrade_installed_loaded = true;
 
     sfx_loaded = true;
 }
@@ -146,15 +153,44 @@ pub fn playDiskPickup(volume: f32) void {
     rl.playSound(disk_pickup_sound);
 }
 
-/// Build a quick rising C major arpeggio in a square-wave chiptune voice. The
-/// last note rings longer than the others. Same format as generatePowWave.
-fn generateDiskPickupWave() rl.Wave {
+/// Play the fanfare for a finished upgrade install. `volume` is 0.0 to 1.0.
+pub fn playUpgradeInstalled(volume: f32) void {
+    if (!upgrade_installed_loaded) return;
+    if (upgrade_installed_sound.frameCount == 0) return;
+    rl.setSoundVolume(upgrade_installed_sound, volume);
+    rl.playSound(upgrade_installed_sound);
+}
+
+/// A run of evenly spaced notes. The last one rings until `duration`.
+const Jingle = struct {
+    notes: []const f32, // Hz
+    note_time: f32, // seconds before the next note starts
+    duration: f32, // seconds in total
+    decay: f32, // how fast each note dies away; higher is shorter
+};
+
+/// A quick rising C major arpeggio: C5 E5 G5 C6.
+const disk_pickup_jingle = Jingle{
+    .notes = &.{ 523.25, 659.25, 783.99, 1046.50 },
+    .note_time = 0.06,
+    .duration = 0.42,
+    .decay = 9.0,
+};
+
+/// A longer, more triumphant climb that dips before the top: G4 C5 E5 G5 E5 C6.
+const upgrade_installed_jingle = Jingle{
+    .notes = &.{ 392.00, 523.25, 659.25, 783.99, 659.25, 1046.50 },
+    .note_time = 0.12,
+    .duration = 1.4,
+    .decay = 4.0,
+};
+
+/// Synthesize a jingle in a square-wave chiptune voice. Same format as
+/// generatePowWave.
+fn generateJingleWave(jingle: Jingle) rl.Wave {
     const sample_rate: u32 = 22050;
     const sr_f: f32 = @floatFromInt(sample_rate);
-    const notes = [_]f32{ 523.25, 659.25, 783.99, 1046.50 }; // C5 E5 G5 C6
-    const note_time: f32 = 0.06; // seconds before the next note starts
-    const duration: f32 = 0.42;
-    const frame_count: u32 = @intFromFloat(sr_f * duration);
+    const frame_count: u32 = @intFromFloat(sr_f * jingle.duration);
 
     var wave = rl.Wave{
         .frameCount = frame_count,
@@ -173,16 +209,16 @@ fn generateDiskPickupWave() rl.Wave {
     var i: u32 = 0;
     while (i < frame_count) : (i += 1) {
         const t: f32 = @as(f32, @floatFromInt(i)) / sr_f;
-        const note: usize = @min(@as(usize, @intFromFloat(t / note_time)), notes.len - 1);
-        const note_t: f32 = t - @as(f32, @floatFromInt(note)) * note_time;
+        const note: usize = @min(@as(usize, @intFromFloat(t / jingle.note_time)), jingle.notes.len - 1);
+        const note_t: f32 = t - @as(f32, @floatFromInt(note)) * jingle.note_time;
 
-        phase = @mod(phase + notes[note] / sr_f, 1.0);
+        phase = @mod(phase + jingle.notes[note] / sr_f, 1.0);
         const square: f32 = if (phase < 0.5) 1.0 else -1.0;
 
         // Short attack avoids a click; the fade-out reaches zero at the very end.
         const attack: f32 = @min(note_t / 0.003, 1.0);
-        const decay: f32 = @exp(-note_t * 9.0);
-        const fade: f32 = @min((duration - t) / 0.05, 1.0);
+        const decay: f32 = @exp(-note_t * jingle.decay);
+        const fade: f32 = @min((jingle.duration - t) / 0.05, 1.0);
 
         samples[i] = @intFromFloat(square * attack * decay * fade * 12000.0);
     }
@@ -222,6 +258,11 @@ pub fn unloadSfx() void {
         rl.unloadSound(disk_pickup_sound);
     }
     disk_pickup_loaded = false;
+
+    if (upgrade_installed_loaded and upgrade_installed_sound.frameCount > 0) {
+        rl.unloadSound(upgrade_installed_sound);
+    }
+    upgrade_installed_loaded = false;
 
     sfx_loaded = false;
 }

@@ -5,6 +5,7 @@ const rl = @import("raylib");
 const config = @import("config.zig");
 const controls = @import("controls.zig");
 const Tilemap = @import("tilemap.zig").Tilemap;
+const Upgrade = @import("upgrades.zig").Upgrade;
 const UpgradeSet = @import("upgrades.zig").UpgradeSet;
 
 const FRAME_W: f32 = 166.0; // 1000px sheet / 6 columns
@@ -363,6 +364,11 @@ pub const Player = struct {
 
     pub fn addScore(self: *Self, points: i32) void {
         self.score += points;
+    }
+
+    /// Record a newly installed upgrade.
+    pub fn installUpgrade(self: *Self, upgrade: Upgrade) void {
+        self.upgrades.add(upgrade);
     }
 
     pub fn takeDamage(self: *Self) void {

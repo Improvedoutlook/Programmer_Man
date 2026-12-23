@@ -643,23 +643,40 @@ pub const Game = struct {
         // Pause is intentionally inert here: the scene is seconds long and
         // resuming from a pause would eject the player back into .playing.
         if (self.server_room) |*room| {
-            switch (room.update(dt, input)) {
-                .script_finished => {
-                    self.tilemap.system_optimized = true;
-                    self.player.score += config.OPTIMIZE_BONUS;
-                },
-                .exit_requested => {
-                    self.server_room = null;
-                    self.state = .playing;
-                    // Restore this level's background track.
-                    if (self.music) |*music| music.switchTrack(levelMusicPath(self.current_level));
-                },
-                .none => {},
+            const events = room.update(dt, input);
+
+            if (events.script_finished and !self.tilemap.system_optimized) {
+                self.tilemap.system_optimized = true;
+                self.player.addScore(config.OPTIMIZE_BONUS);
+            }
+            if (events.upgrade_installed) |upgrade| self.finishInstall(upgrade);
+            // Last, because it discards the room. An unfinished script or install
+            // is lost with it, and PM still has the disk.
+            if (events.exit_requested) {
+                self.server_room = null;
+                self.state = .playing;
+                // Restore this level's background track.
+                if (self.music) |*music| music.switchTrack(levelMusicPath(self.current_level));
             }
         } else {
             // Defensive: no active room — fall back to normal play.
             self.state = .playing;
         }
+    }
+
+    /// The kiosk finished installing the carried disk: grant its upgrade, once.
+    fn finishInstall(self: *Self, upgrade: Upgrade) void {
+        if (self.carriedUpgrade() != upgrade) return;
+        self.disk.?.state = .installed;
+        self.player.installUpgrade(upgrade);
+        self.player.addScore(config.UPGRADE_INSTALL_BONUS);
+        audio.playUpgradeInstalled(config.SFX_VOLUME);
+    }
+
+    /// The upgrade on the disk PM is carrying, or null if he isn't carrying one.
+    fn carriedUpgrade(self: *const Self) ?Upgrade {
+        const disk = self.disk orelse return null;
+        return if (disk.state == .carried) disk.upgrade else null;
     }
 
     fn updateOpening(self: *Self, input: controls.FrameInput) void {
@@ -738,10 +755,12 @@ pub const Game = struct {
         // Server Room door: stepping into it and pressing submit switches to the
         // room scene. The player's world position, camera, bugs, sparks, and
         // platforms are untouched — the world freezes and resumes intact on exit.
-        // (playerAtServerDoor already returns false once optimized, so the door
-        // is a one-shot per level.)
-        if (self.playerAtServerDoor() and input.submit_pressed) {
-            self.server_room = serverroom.ServerRoom.enter(self.current_level);
+        if (self.canEnterServerRoom() and input.submit_pressed) {
+            self.server_room = serverroom.ServerRoom.enter(
+                self.current_level,
+                self.tilemap.system_optimized,
+                self.carriedUpgrade(),
+            );
             self.state = .server_room;
             // Swap the level track for the Server Room theme.
             if (self.music) |*music| music.switchTrack(server_room_music);
@@ -1033,8 +1052,8 @@ pub const Game = struct {
         }
 
         // Prompt the player to enter the Server Room while standing at the door
-        // (suppressed once the system has been optimized).
-        if (self.state == .playing and self.playerAtServerDoor()) {
+        // (suppressed once there is nothing left to do inside).
+        if (self.state == .playing and self.canEnterServerRoom()) {
             self.renderServerDoorHint();
         }
 
@@ -1255,10 +1274,10 @@ pub const Game = struct {
         }
     }
 
-    /// True when the player is overlapping the Server Room door and the system
-    /// is not yet optimized (the door is a one-shot per level).
-    fn playerAtServerDoor(self: *const Self) bool {
-        if (self.tilemap.system_optimized) return false;
+    /// True when the player is overlapping the Server Room door and has something
+    /// to do inside: a system to optimize or a disk to install.
+    fn canEnterServerRoom(self: *const Self) bool {
+        if (self.tilemap.system_optimized and self.carriedUpgrade() == null) return false;
         if (self.server_door_pos) |door| {
             const dx = @as(f32, @floatFromInt(door.x * config.TILE_SIZE));
             const dy = @as(f32, @floatFromInt(door.y * config.TILE_SIZE));
@@ -1276,7 +1295,8 @@ pub const Game = struct {
 
     /// Draw the Server Room door in the world: a 16x32 doorway with a recessed
     /// panel, an "SRV" label, and a top-center indicator that blinks urgently
-    /// while the system is still bugged, then glows steady green once optimized.
+    /// while the system is still bugged, then glows steady green once optimized. If
+    /// a disk is still to be installed, it blinks in the disk's color instead of green.
     fn renderServerDoor(self: *Self) void {
         if (self.server_door_pos) |door| {
             const px = door.x * config.TILE_SIZE;
@@ -1301,16 +1321,20 @@ pub const Game = struct {
             // Indicator light, top-center.
             const cx = px + @divTrunc(w, 2);
             const cy = py + 3;
-            const light_color = if (self.tilemap.system_optimized)
-                rl.Color{ .r = 0, .g = 220, .b = 100, .a = 255 } // steady green
-            else blk: {
+            const blink_on = @sin(self.tilemap.background_time * 9.0) > 0.0;
+            const light_color = if (!self.tilemap.system_optimized)
                 // Fast urgent blink while the system is still bugged.
-                const on = @sin(self.tilemap.background_time * 9.0) > 0.0;
-                break :blk if (on)
+                if (blink_on)
                     rl.Color{ .r = 235, .g = 60, .b = 50, .a = 255 }
                 else
-                    rl.Color{ .r = 70, .g = 20, .b = 20, .a = 255 };
-            };
+                    rl.Color{ .r = 70, .g = 20, .b = 20, .a = 255 }
+            else if (self.carriedUpgrade()) |upgrade| blk: {
+                const accent = config.upgradeColor(upgrade);
+                break :blk if (blink_on)
+                    accent
+                else
+                    rl.Color{ .r = accent.r / 4, .g = accent.g / 4, .b = accent.b / 4, .a = 255 };
+            } else rl.Color{ .r = 0, .g = 220, .b = 100, .a = 255 }; // steady green
             rl.drawCircle(cx, cy, 2, light_color);
 
             // Border highlight
@@ -1458,7 +1482,8 @@ pub const Game = struct {
     }
 
     /// Adaptive objective hint. Points at whichever task is still outstanding —
-    /// bugs, the system optimization, or (once both are done) the PR terminal.
+    /// bugs, the system optimization, or (once both are done) the PR terminal, with
+    /// a reminder first if PM still has a disk he would lose by finishing.
     /// Silent early game while both tasks remain, matching the previous behavior.
     fn renderObjectiveHint(self: *Self) void {
         const bugs_done = self.all_bugs_defeated;
@@ -1469,10 +1494,12 @@ pub const Game = struct {
             self.renderHintBox("Bugs squashed! Update the system in the Server Room", objective_hint_y);
         } else if (system_done and !bugs_done) {
             self.renderHintBox("System updated! Squash the remaining bugs", objective_hint_y);
+        } else if (bugs_done and system_done and self.carriedUpgrade() != null) {
+            self.renderHintBox("All tasks complete! You still have a disk to install", objective_hint_y);
         } else if (bugs_done and system_done) {
             var hint_buf: [128]u8 = undefined;
             const submit_prompt = controls.getActionPrompt(.submit, self.has_gamepad);
-            const hint = std.fmt.bufPrintZ(&hint_buf, "All tasks complete! Submit your PR at the terminal — press {s}", .{submit_prompt}) catch "All tasks complete! Submit your PR at the terminal";
+            const hint = std.fmt.bufPrintZ(&hint_buf, "All tasks complete! Submit your PR at the terminal - press {s}", .{submit_prompt}) catch "All tasks complete! Submit your PR at the terminal";
             self.renderHintBox(hint, objective_hint_y);
         }
         // Neither done → no hint (unchanged early-game silence).
@@ -1587,4 +1614,128 @@ test "disk is picked up once, survives losing a life, and is replaced by the nex
     // An unknown level uses the hardcoded fallback, which has no disk.
     game.loadLevel(99);
     try std.testing.expect(game.disk == null);
+}
+
+fn testInput(submit: bool) controls.FrameInput {
+    return .{
+        .move_x = 0,
+        .jump_pressed = false,
+        .jump_down = false,
+        .run_down = false,
+        .submit_pressed = submit,
+        .pause_pressed = false,
+        .restart_pressed = false,
+        .has_gamepad = false,
+        .gamepad_name = null,
+    };
+}
+
+/// Level 1 with its disk already picked up and PM standing at the Server Room door.
+fn testGameAtDoor() Game {
+    var game = testGame();
+    game.loadLevel(0);
+    game.bugs.reset(); // nothing to interrupt the test
+    const door = game.server_door_pos.?;
+    game.player.x = @floatFromInt(door.x * config.TILE_SIZE + 8);
+    game.player.y = @floatFromInt((door.y + 2) * config.TILE_SIZE);
+    game.disk.?.state = .carried;
+    return game;
+}
+
+/// Submit at the door in the level. Returns whether that let PM in.
+fn testEnterRoom(game: *Game) bool {
+    game.updatePlaying(1.0 / 60.0, testInput(true));
+    return game.state == .server_room;
+}
+
+/// Submit at `x` in the room, then let `seconds` pass.
+fn testUseRoom(game: *Game, x: f32, seconds: f32) void {
+    const dt: f32 = 1.0 / 60.0;
+    game.server_room.?.pm_x = x;
+    var elapsed: f32 = 0;
+    while (elapsed < seconds and game.state == .server_room) : (elapsed += dt) {
+        game.updateServerRoom(dt, testInput(elapsed == 0));
+    }
+}
+
+const TEST_ROOM_DOOR: f32 = 60;
+const TEST_ROOM_KIOSK: f32 = 140;
+const TEST_ROOM_TERMINAL: f32 = 600;
+
+fn expectAllInstalled(game: *Game) !void {
+    try std.testing.expect(game.tilemap.system_optimized);
+    try std.testing.expect(game.disk.?.state == .installed);
+    try std.testing.expect(game.player.upgrades.has(.high_jump));
+    try std.testing.expectEqual(config.OPTIMIZE_BONUS + config.UPGRADE_INSTALL_BONUS, game.player.score);
+
+    // Nothing left to do inside, so the door is closed for good.
+    if (game.state == .server_room) testUseRoom(game, TEST_ROOM_DOOR, 0.1);
+    try std.testing.expectEqual(GameState.playing, game.state);
+    try std.testing.expect(!testEnterRoom(game));
+}
+
+test "disk then optimize, on separate visits" {
+    var game = testGameAtDoor();
+    try std.testing.expect(testEnterRoom(&game));
+    testUseRoom(&game, TEST_ROOM_KIOSK, 3.0);
+    try std.testing.expectEqual(config.UPGRADE_INSTALL_BONUS, game.player.score);
+    testUseRoom(&game, TEST_ROOM_DOOR, 0.1);
+
+    // Back in to optimize. The kiosk has no disk to take this time.
+    try std.testing.expect(testEnterRoom(&game));
+    testUseRoom(&game, TEST_ROOM_KIOSK, 3.0);
+    try std.testing.expectEqual(config.UPGRADE_INSTALL_BONUS, game.player.score);
+    testUseRoom(&game, TEST_ROOM_TERMINAL, 6.0);
+    try expectAllInstalled(&game);
+}
+
+test "optimize then disk, re-entering the optimized room" {
+    var game = testGameAtDoor();
+    game.disk.?.state = .in_world;
+    try std.testing.expect(testEnterRoom(&game));
+    testUseRoom(&game, TEST_ROOM_TERMINAL, 6.0);
+    testUseRoom(&game, TEST_ROOM_DOOR, 0.1);
+    try std.testing.expect(!testEnterRoom(&game)); // optimized, and no disk yet
+
+    // Going in and out with the disk pays nothing until it is installed, and
+    // leaving mid-install keeps the disk.
+    game.disk.?.state = .carried;
+    for (0..3) |_| {
+        try std.testing.expect(testEnterRoom(&game));
+        testUseRoom(&game, TEST_ROOM_TERMINAL, 6.0);
+        testUseRoom(&game, TEST_ROOM_KIOSK, 1.0);
+        testUseRoom(&game, TEST_ROOM_DOOR, 0.1);
+        try std.testing.expect(game.disk.?.state == .carried);
+        try std.testing.expectEqual(config.OPTIMIZE_BONUS, game.player.score);
+    }
+
+    try std.testing.expect(testEnterRoom(&game));
+    testUseRoom(&game, TEST_ROOM_KIOSK, 3.0);
+    try expectAllInstalled(&game);
+}
+
+test "disk and optimize in one visit" {
+    var game = testGameAtDoor();
+    try std.testing.expect(testEnterRoom(&game));
+    testUseRoom(&game, TEST_ROOM_KIOSK, 0.5);
+    testUseRoom(&game, TEST_ROOM_TERMINAL, 6.0);
+    try expectAllInstalled(&game);
+}
+
+test "leaving mid-script discards its progress" {
+    var game = testGameAtDoor();
+    try std.testing.expect(testEnterRoom(&game));
+    testUseRoom(&game, TEST_ROOM_TERMINAL, 2.0);
+    testUseRoom(&game, TEST_ROOM_DOOR, 0.1);
+    try std.testing.expect(!game.tilemap.system_optimized);
+    try std.testing.expect(testEnterRoom(&game));
+    try std.testing.expectEqual(serverroom.ScriptState.idle, game.server_room.?.script_state);
+}
+
+test "a level with no server door never lets the player in" {
+    var game = testGameAtDoor();
+    game.loadLevel(99); // hardcoded fallback
+    try std.testing.expect(game.tilemap.system_optimized);
+    try std.testing.expect(!game.canEnterServerRoom());
+    try std.testing.expect(!testEnterRoom(&game));
 }

@@ -153,7 +153,8 @@ starts empty and `add` is idempotent. Every file with tests must be listed in th
    `.carried`, play the pickup sound, and add `DISK_PICKUP_POINTS` (100).
 5. **Drawing.** In world space, after the terminal and door: a 14x14 floppy (colored body,
    metal shutter, label), bobbing ±3 px with a soft pulsing glow, one accent color per
-   upgrade. While carried, draw a small copy hovering above PM's head.
+   upgrade. A carried disk is shown only in the HUD, not above PM's head (the owner
+   dropped the hovering copy after Phase 2).
 6. **HUD.** Add a line at `y = 123`, below BUGS/SYS (that row already runs under the
    centered hint box): `DISK [FIND]` dim, `DISK [HELD]` in the accent color, `DISK [OK]`
    green. Draw nothing if the level has no disk.
@@ -223,9 +224,9 @@ the room), and both in one visit. The +500 bonus is only ever awarded once per l
 
 ---
 
-### Phase 3 — High Jump and Extra Hit Point
+### Phase 3 — High Jump and Extra Hit Point (DONE)
 
-**Files:** `src/player.zig`, `src/config.zig`
+**Files:** `src/player.zig`, `src/config.zig`, `src/game.zig`
 
 **High Jump**
 1. Add `HIGH_JUMP_MULTIPLIER: f32 = 1.2` and multiply it into `jump_impulse` where the jump

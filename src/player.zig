@@ -45,6 +45,28 @@ fn getSpriteRect(state: PlayerState, anim_frame: u8, running: bool) rl.Rectangle
     };
 }
 
+const HealthLine = struct { text: [:0]const u8, color: rl.Color };
+
+/// The HUD health line: one '#' per hit point left and one '-' per hit point
+/// lost, for any maximum. ASCII only, since the default font has no check marks.
+fn healthLine(buf: []u8, health: i32, max_health: i32) HealthLine {
+    const left: usize = @intCast(std.math.clamp(health, 0, max_health));
+    const lost = @as(usize, @intCast(max_health)) - left;
+
+    const message: []const u8, const color = if (left == 0)
+        .{ "Build failed", rl.Color.red }
+    else if (lost == 0)
+        .{ "All tests passing", rl.Color.green }
+    else if (left == 1)
+        .{ "Critical bugs", rl.Color.orange }
+    else
+        .{ "Some failures", rl.Color.yellow };
+
+    // An empty string padded with '#' or '-' to the wanted width makes the bar.
+    const text = std.fmt.bufPrintZ(buf, "git status: [{s:#<[2]}{s:-<[3]}] {[4]s}", .{ "", "", left, lost, message }) catch "git status: ???";
+    return .{ .text = text, .color = color };
+}
+
 pub const PlayerState = enum {
     idle,
     walking,
@@ -112,7 +134,7 @@ pub const Player = struct {
             .anim_timer = 0,
             .lives = config.INITIAL_LIVES,
             .score = 0,
-            .health = 3,
+            .health = config.BASE_HEALTH,
             .invincible_timer = 0,
             .upgrades = .{},
             .spawn_tile_x = config.SPAWN_TILE_X,
@@ -132,7 +154,7 @@ pub const Player = struct {
         self.jump_buffer_timer = 0;
         self.running = false;
         self.jump_impulse = config.PLAYER_JUMP_IMPULSE;
-        self.health = 3;
+        self.health = self.maxHealth();
         self.invincible_timer = 2.0; // Brief invincibility after respawn
     }
 
@@ -183,9 +205,11 @@ pub const Player = struct {
         // Handle jump with coyote time and input buffering
         const can_jump = self.on_ground or self.coyote_timer > 0;
         if (self.jump_buffer_timer > 0 and can_jump) {
-            // Leaving the ground at a run carries a little extra lift.
+            // Leaving the ground at a run carries a little extra lift, and the
+            // High Jump upgrade multiplies on top of it.
             self.jump_impulse = config.PLAYER_JUMP_IMPULSE *
-                (if (self.running) config.PLAYER_RUN_JUMP_MULTIPLIER else 1.0);
+                @as(f32, if (self.running) config.PLAYER_RUN_JUMP_MULTIPLIER else 1.0) *
+                @as(f32, if (self.upgrades.has(.high_jump)) config.HIGH_JUMP_MULTIPLIER else 1.0);
             self.vy = -self.jump_impulse;
             self.on_ground = false;
             self.state = .jumping;
@@ -220,6 +244,7 @@ pub const Player = struct {
         // Check for falling off level bottom (death)
         if (self.y > tilemap.getLevelPixelHeight() + 50) {
             self.health = 0; // Instant death when falling off screen
+            self.invincible_timer = 0; // a pit kills even right after a respawn
             self.takeDamage();
         }
     }
@@ -366,9 +391,15 @@ pub const Player = struct {
         self.score += points;
     }
 
-    /// Record a newly installed upgrade.
+    /// Record a newly installed upgrade. Extra Hit Point also heals to full.
     pub fn installUpgrade(self: *Self, upgrade: Upgrade) void {
         self.upgrades.add(upgrade);
+        if (upgrade == .extra_hp) self.health = self.maxHealth();
+    }
+
+    /// Hit points at full health with the upgrades currently owned.
+    pub fn maxHealth(self: *const Self) i32 {
+        return config.BASE_HEALTH + @as(i32, if (self.upgrades.has(.extra_hp)) 1 else 0);
     }
 
     pub fn takeDamage(self: *Self) void {
@@ -394,7 +425,7 @@ pub const Player = struct {
 
     // Keep addHealth for power-ups later
     pub fn addHealth(self: *Self) void {
-        if (self.health < 3) {
+        if (self.health < self.maxHealth()) {
             self.health += 1;
         }
     }
@@ -445,24 +476,9 @@ pub const Player = struct {
         rl.drawText(lives_text, 10, 35, 20, config.HUD_COLOR);
 
         // Health bar with git status theme
-        const health_x: i32 = 10;
-        const health_y: i32 = 60;
-
-        const health_status = switch (self.health) {
-            3 => "git status: ✓✓✓ All tests passing",
-            2 => "git status: ✓✓⚠ Some failures",
-            1 => "git status: ✓⚠⚠ Critical bugs",
-            else => "git status: ✗✗✗ Build failed",
-        };
-
-        const health_color = switch (self.health) {
-            3 => rl.Color.green,
-            2 => rl.Color.yellow,
-            1 => rl.Color.orange,
-            else => rl.Color.red,
-        };
-
-        rl.drawText(health_status, health_x, health_y, 18, health_color);
+        var health_buf: [96]u8 = undefined;
+        const health = healthLine(&health_buf, self.health, self.maxHealth());
+        rl.drawText(health.text, 10, 60, 18, health.color);
 
         if (gamepad_name) |name| {
             var controller_buf: [128]u8 = undefined;
@@ -485,3 +501,109 @@ pub const Player = struct {
         }
     }
 };
+
+/// Lose hit points one at a time, clearing invincibility between them, until a
+/// life is lost. Returns how many hits that took.
+fn testHitsPerLife(player: *Player) i32 {
+    const lives = player.lives;
+    var hits: i32 = 0;
+    while (player.lives == lives) : (hits += 1) {
+        player.invincible_timer = 0;
+        player.takeDamage();
+    }
+    return hits;
+}
+
+test "extra hit point raises the maximum, and respawn restores to it" {
+    var player = Player.init();
+    try std.testing.expectEqual(@as(i32, 3), player.maxHealth());
+    try std.testing.expectEqual(player.maxHealth(), player.health);
+    try std.testing.expectEqual(@as(i32, 3), testHitsPerLife(&player));
+    try std.testing.expectEqual(@as(i32, 3), player.health);
+
+    player.installUpgrade(.extra_hp);
+    try std.testing.expectEqual(@as(i32, 4), player.maxHealth());
+    try std.testing.expectEqual(@as(i32, 4), testHitsPerLife(&player));
+    try std.testing.expectEqual(@as(i32, 4), player.health);
+
+    player.addHealth(); // already full
+    try std.testing.expectEqual(@as(i32, 4), player.health);
+    player.health = 3;
+    player.addHealth();
+    try std.testing.expectEqual(@as(i32, 4), player.health);
+}
+
+test "only the extra hit point upgrade heals" {
+    for (std.enums.values(Upgrade)) |upgrade| {
+        var player = Player.init();
+        player.health = 1;
+        player.installUpgrade(upgrade);
+        try std.testing.expect(player.upgrades.has(upgrade));
+        try std.testing.expectEqual(@as(i32, if (upgrade == .extra_hp) 4 else 1), player.health);
+    }
+}
+
+/// Height in pixels of a full, held jump in an empty level.
+fn testJumpHeight(player: *Player, running: bool) f32 {
+    const tilemap = Tilemap.initDefault();
+    player.y = 400;
+    player.vy = 0;
+    player.on_ground = true;
+    player.running = running;
+    player.jump_buffer_timer = 0.15;
+    player.jump_held = true;
+    player.update(1.0 / 240.0, &tilemap);
+    while (player.vy < 0) player.update(1.0 / 240.0, &tilemap);
+    return 400 - player.y;
+}
+
+test "high jump raises walking and running jumps but not the stomp bounce" {
+    var player = Player.init();
+    try std.testing.expectApproxEqAbs(@as(f32, 84), testJumpHeight(&player, false), 2);
+    try std.testing.expectApproxEqAbs(@as(f32, 106), testJumpHeight(&player, true), 2);
+    player.bounce();
+    const bounce_vy = player.vy;
+
+    player.installUpgrade(.high_jump);
+    try std.testing.expectApproxEqAbs(@as(f32, 121), testJumpHeight(&player, false), 2);
+    try std.testing.expectApproxEqAbs(@as(f32, 152), testJumpHeight(&player, true), 2);
+    player.bounce();
+    try std.testing.expectEqual(bounce_vy, player.vy);
+}
+
+test "health line fits any maximum" {
+    const Case = struct { health: i32, max: i32, text: []const u8, color: rl.Color };
+    const cases = [_]Case{
+        .{ .health = 3, .max = 3, .text = "git status: [###] All tests passing", .color = rl.Color.green },
+        .{ .health = 2, .max = 3, .text = "git status: [##-] Some failures", .color = rl.Color.yellow },
+        .{ .health = 4, .max = 4, .text = "git status: [####] All tests passing", .color = rl.Color.green },
+        .{ .health = 3, .max = 4, .text = "git status: [###-] Some failures", .color = rl.Color.yellow },
+        .{ .health = 1, .max = 4, .text = "git status: [#---] Critical bugs", .color = rl.Color.orange },
+        .{ .health = 0, .max = 4, .text = "git status: [----] Build failed", .color = rl.Color.red },
+        .{ .health = -1, .max = 3, .text = "git status: [---] Build failed", .color = rl.Color.red },
+        .{ .health = 9, .max = 10, .text = "git status: [#########-] Some failures", .color = rl.Color.yellow },
+    };
+    for (cases) |case| {
+        var buf: [96]u8 = undefined;
+        const line = healthLine(&buf, case.health, case.max);
+        try std.testing.expectEqualStrings(case.text, line.text);
+        try std.testing.expectEqual(case.color, line.color);
+    }
+}
+
+test "falling in a pit costs one life at once, even while invincible" {
+    const tilemap = Tilemap.initDefault();
+    var player = Player.init();
+    player.respawn();
+    try std.testing.expect(player.invincible_timer > 0);
+
+    player.y = tilemap.getLevelPixelHeight() + 100;
+    player.update(1.0 / 60.0, &tilemap);
+    try std.testing.expectEqual(config.INITIAL_LIVES - 1, player.lives);
+    try std.testing.expectEqual(player.maxHealth(), player.health);
+
+    // Back at the spawn point with fresh invincibility, not falling again.
+    try std.testing.expect(player.invincible_timer > 0);
+    player.update(1.0 / 60.0, &tilemap);
+    try std.testing.expectEqual(config.INITIAL_LIVES - 1, player.lives);
+}

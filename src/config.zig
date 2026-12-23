@@ -44,6 +44,10 @@ pub const PLAYER_RUN_SPEED: f32 = 330.0; // pixels/second — 1.65x a walk
 // impulse, so 1.12x of 450 lifts the apex from ~84px to ~106px — a touch over
 // one extra tile, enough to feel earned without trivialising a climb.
 pub const PLAYER_RUN_JUMP_MULTIPLIER: f32 = 1.12;
+// High Jump upgrade; stacks with the run multiplier. Apex goes from ~84px to
+// ~121px walking and ~106px to ~152px running. Don't raise it: a fall of ~150px
+// is already a power stomp, so any higher makes every running jump a free one.
+pub const HIGH_JUMP_MULTIPLIER: f32 = 1.2;
 pub const PLAYER_WALK_FRAME_TIME: f32 = 0.16; // seconds per walk-cycle frame
 pub const PLAYER_RUN_FRAME_TIME: f32 = 0.10; // faster legs to match the faster body
 
@@ -87,6 +91,7 @@ pub const MAX_SPARKS: usize = 64; // Maximum number of falling sparks
 pub const POINTS_PER_STOMP: i32 = 100;
 pub const POINTS_PER_BEETLE: i32 = 200; // awarded only on the killing blow
 pub const INITIAL_LIVES: i32 = 3;
+pub const BASE_HEALTH: i32 = 3; // hit points per life, before the Extra Hit Point upgrade
 pub const DISK_PICKUP_POINTS: i32 = 100; // awarded for grabbing a level's upgrade disk
 
 // Power stomp — reward for smashing a bug at high fall speed (a well-timed big
@@ -125,7 +130,6 @@ pub fn upgradeColor(upgrade: Upgrade) rl.Color {
 
 // Upgrade disk
 pub const DISK_BOB_HEIGHT: f32 = 3.0; // pixels either side of its rest position
-pub const DISK_CARRIED_SCALE: f32 = 0.7; // size of the copy above the player's head
 pub const TOAST_DURATION: f32 = 3.0; // seconds a toast message stays up
 
 // Background parallax

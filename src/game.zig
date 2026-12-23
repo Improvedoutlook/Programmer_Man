@@ -442,6 +442,7 @@ pub const Game = struct {
         self.player.score = saved_score;
         self.player.lives = saved_lives;
         self.player.upgrades = saved_upgrades;
+        self.player.health = self.player.maxHealth(); // init() didn't know about the upgrades
         self.player.spawn_tile_x = spawn_x;
         self.player.spawn_tile_y = spawn_y;
         self.player.x = @as(f32, @floatFromInt(spawn_x * config.TILE_SIZE)) + config.PLAYER_WIDTH / 2;
@@ -579,7 +580,7 @@ pub const Game = struct {
         // F10 skips to the next level.
         if (self.state == .playing) {
             if (rl.isKeyPressed(.f9)) {
-                for (std.enums.values(Upgrade)) |upgrade| self.player.upgrades.add(upgrade);
+                for (std.enums.values(Upgrade)) |upgrade| self.player.installUpgrade(upgrade);
             }
             if (rl.isKeyPressed(.f10) and self.current_level + 1 < Self.MAX_LEVELS) {
                 self.loadLevel(self.current_level + 1);
@@ -1027,9 +1028,6 @@ pub const Game = struct {
                 const rect = self.player.getRect();
                 rl.drawRectangleRec(rect, config.PLAYER_COLOR);
             }
-
-            // Render the carried disk above the player's head
-            self.renderCarriedDisk();
         }
         self.camera.rl_camera.end();
         // Restore the un-jittered offset for the next frame's follow/clamp logic.
@@ -1379,19 +1377,11 @@ pub const Game = struct {
             rl.drawCircleV(.{ .x = cx, .y = cy }, radius + 2.0 * pulse, glow);
         }
 
-        drawFloppy(cx, cy, 1.0, disk.upgrade);
+        drawFloppy(cx, cy, disk.upgrade);
     }
 
-    fn renderCarriedDisk(self: *const Self) void {
-        const disk = self.disk orelse return;
-        if (disk.state != .carried) return;
-
-        const bob = @sin(self.tilemap.background_time * 3.0);
-        drawFloppy(self.player.x, self.player.y - config.PLAYER_HEIGHT - 9.0 + bob, config.DISK_CARRIED_SCALE, disk.upgrade);
-    }
-
-    /// Draw a floppy disk centered on (cx, cy). It is 14x14 at scale 1.
-    fn drawFloppy(cx: f32, cy: f32, scale: f32, upgrade: Upgrade) void {
+    /// Draw a 14x14 floppy disk centered on (cx, cy).
+    fn drawFloppy(cx: f32, cy: f32, upgrade: Upgrade) void {
         const Part = struct { x: f32, y: f32, w: f32, h: f32, color: rl.Color };
         const outline = rl.Color{ .r = 15, .g = 18, .b = 24, .a = 255 };
         const metal = rl.Color{ .r = 200, .g = 205, .b = 215, .a = 255 };
@@ -1408,10 +1398,10 @@ pub const Game = struct {
         };
         for (parts) |part| {
             rl.drawRectangleRec(.{
-                .x = cx + (part.x - 7.0) * scale,
-                .y = cy + (part.y - 7.0) * scale,
-                .width = part.w * scale,
-                .height = part.h * scale,
+                .x = cx + part.x - 7.0,
+                .y = cy + part.y - 7.0,
+                .width = part.w,
+                .height = part.h,
             }, part.color);
         }
     }
@@ -1738,4 +1728,43 @@ test "a level with no server door never lets the player in" {
     try std.testing.expect(game.tilemap.system_optimized);
     try std.testing.expect(!game.canEnterServerRoom());
     try std.testing.expect(!testEnterRoom(&game));
+}
+
+test "installed upgrades work at once, carry into later levels, and end with the run" {
+    var game = testGameAtDoor();
+
+    // Level 1's disk, installed while hurt: High Jump is granted, with no heal.
+    game.player.health = 1;
+    try std.testing.expect(testEnterRoom(&game));
+    testUseRoom(&game, TEST_ROOM_KIOSK, 3.0);
+    try std.testing.expect(game.player.upgrades.has(.high_jump));
+    try std.testing.expectEqual(@as(i32, 1), game.player.health);
+
+    // Level 2's disk: Extra Hit Point heals to the new maximum.
+    game.loadLevel(1);
+    try std.testing.expectEqual(config.BASE_HEALTH, game.player.health);
+    game.bugs.reset();
+    const door = game.server_door_pos.?;
+    game.player.x = @floatFromInt(door.x * config.TILE_SIZE + 8);
+    game.player.y = @floatFromInt((door.y + 2) * config.TILE_SIZE);
+    game.disk.?.state = .carried;
+    game.player.health = 1;
+    try std.testing.expect(testEnterRoom(&game));
+    testUseRoom(&game, TEST_ROOM_KIOSK, 3.0);
+    try std.testing.expectEqual(config.BASE_HEALTH + 1, game.player.health);
+
+    // Both carry into the next level, which starts at the raised maximum.
+    game.loadLevel(2);
+    try std.testing.expect(game.player.upgrades.has(.high_jump));
+    try std.testing.expectEqual(config.BASE_HEALTH + 1, game.player.health);
+
+    // Restarting after a game over clears both.
+    game.state = .game_over;
+    var restart = testInput(false);
+    restart.restart_pressed = true;
+    game.updateGameOver(restart);
+    try std.testing.expectEqual(GameState.playing, game.state);
+    try std.testing.expect(!game.player.upgrades.has(.high_jump));
+    try std.testing.expectEqual(config.BASE_HEALTH, game.player.maxHealth());
+    try std.testing.expectEqual(config.BASE_HEALTH, game.player.health);
 }

@@ -259,15 +259,30 @@ def raised_fist():
     return o
 
 
+def hero_boot():
+    """His left boot, as in the title art: shin armor, slim ankle, toe pointing out to the right."""
+    o = path("M33,386 L117,386 C121,391 120,398 114,398 L64,398 L59,394 L54,398 L35,398 C31,396 31,390 33,386Z", "#0b1f3a", INK, 3)
+    o += path("M23,298 L77,294 C82,318 77,342 74,358 C84,368 108,371 117,388 L33,388 C31,376 37,368 37,358 C35,338 25,322 23,298Z",
+              "url(#suit)", INK, 3)
+    o += path("M26,302 C28,322 38,338 40,358 C40,370 36,376 36,385 L56,385 C50,372 50,362 49,352 L38,304Z", SUIT_SHADE, extra='opacity=".75"')
+    # Shin plate, lit down its outer edge
+    o += path("M41,302 L70,300 C72,318 69,334 65,347 L52,347 C50,332 43,318 41,302Z", "#2b68a8", INK, 2.5)
+    o += path("M65,305 C66,319 64,331 61,342", stroke=CYAN, width=3)
+    # Ankle strap, then the plate over the top of the foot
+    o += path("M37,355 Q56,362 75,355 L79,363 Q58,372 37,365Z", SUIT_SHADE, INK, 2.5)
+    o += path("M68,370 C86,371 101,375 108,383 L82,383 C78,377 74,373 68,370Z", SUIT_LIGHT)
+    o += path("M78,370 C91,372 102,376 109,382", stroke=CYAN, width=2.5)
+    return o
+
+
 def hero_body():
     """The Programmer Man suit, one fist raised; the chin is at the origin."""
     line = f'stroke="{CYAN}"'
-    o = limb("M-26,186 L-44,276 L-54,360", 46, SUIT, SUIT_SHADE)
-    o += limb("M26,186 L44,276 L54,360", 46, SUIT, SUIT_SHADE)
+    o = limb("M-26,186 L-44,276 L-47,296", 46, SUIT, SUIT_SHADE)
+    o += limb("M26,186 L44,276 L47,296", 46, SUIT, SUIT_SHADE)
     for s in (-1, 1):
-        o += path(f"M{28 * s},330 L{26 * s},396 L{94 * s},396 C{94 * s},380 {82 * s},374 {80 * s},330Z", "url(#suit)", INK, 3)
-        o += path(f"M{28 * s},334 L{79 * s},334", stroke=CYAN, width=4)
-        o += path(f"M{34 * s},218 L{44 * s},262 L{56 * s},274 L{58 * s},318", stroke=CYAN, width=2.5, extra='opacity=".8"')
+        o += path(f"M{34 * s},218 L{44 * s},262", stroke=CYAN, width=2.5, extra='opacity=".8"')
+        o += group(hero_boot(), f"scale({s},1)")
         o += oval(43 * s, 280, 17, 15, "url(#suit)", f'stroke="{INK}" stroke-width="3"')
     # Torso
     o += rect(-20, -16, 40, 40, SKIN_SHADE)
@@ -286,7 +301,7 @@ def hero_body():
     o += path("M-92,131 L-103,158", stroke=CYAN, width=3)
     # The other raised
     o += limb("M74,48 C90,86 108,108 122,100 C134,92 136,70 138,48", 36, SUIT, SUIT_SHADE)
-    o += group(raised_fist(), "translate(140,28) rotate(4) scale(1.05)")
+    o += group(raised_fist(), "translate(140,28) rotate(4) scale(.76)")
     o += limb("M120,34 L160,37", 10, SUIT_LIGHT)
     o += path("M121,34 L159,37", stroke=CYAN, width=3)
     for s in (-1, 1):
@@ -441,32 +456,41 @@ def panel2():
         ("ERR   0420: UNEXPECTED BUG IN CORE", RED), ("ERR   0777: SEGMENT NOT FOUND", RED),
         ("ERR   2048: 214 MORE ERRORS", RED), ("&gt; REBUILD ALL", GREEN),
     )
-    o = rect(0, 0, W, H, "#1b1834")
-    o += rect(52, 12, 696, 520, "url(#crt)", 34, f'stroke="{INK}" stroke-width="4"')
-    o += rect(84, 40, 632, 500, "#0a120f", 30) + rect(92, 48, 616, 500, "#06271c", 26)
+    o = rect(52, 12, 696, 640, "url(#crt)", 34, f'stroke="{INK}" stroke-width="4"')
+    o += rect(84, 40, 632, 620, "#0a120f", 30) + rect(92, 48, 616, 620, "#06271c", 26)
     o += glow(400, 210, 400, 260, "gGreen", .5)
     code = "".join(text(124, 88 + i * 32 + (6 if i else 0), s, 20, c) for i, (s, c) in enumerate(lines))
     o += group(code, extra='filter="url(#blur4)" opacity=".7"') + code
     o += rect(124, 336, 12, 22, GREEN)
     o += path("M110,60 Q400,44 690,60 L690,84 Q400,66 110,92Z", "#fff", extra='opacity=".07"')
-    for x, y, r, label in ((604, 62, 3, "DEBUG"), (618, 150, -4, "BUILD"), (604, 240, 2, "SHIP")):
-        note = rect(4, 6, 104, 72, "#000", 2, 'opacity=".35" filter="url(#blur4)"') + rect(0, 0, 104, 72, "#ffd95e", 2)
-        note += rect(0, 0, 104, 13, "#ecbd3f", 2) + rect(12, 33, 17, 17, "none", 2, 'stroke="#7a5423" stroke-width="2.5"')
-        note += text(37, 49, label, 20, "#6b4517")
+    o = rect(0, 0, W, H, "#1b1834") + group(o, "translate(96,48) scale(.76)")
+    # What is on his mind, stuck around the edge of the monitor
+    for x, y, r, lines in (
+        (42, 92, -4, ("Stakeholder", "demo FRI 9AM", "(no slides yet)")),
+        (36, 234, 3, ("", "Call Mom!")),
+        (586, 84, 3, ("Fails in PROD", "Fine in TEST", "...why??")),
+        (596, 220, -3, ("Stand up the", "AppService", "before demo!")),
+    ):
+        note = rect(4, 6, 136, 100, "#000", 2, 'opacity=".35" filter="url(#blur4)"') + rect(0, 0, 136, 100, "#ffd95e", 2)
+        note += rect(0, 0, 136, 15, "#ecbd3f", 2)
+        for i, line in enumerate(lines):
+            note += (f'<text x="68" y="{39 + i * 24}" font-size="15" fill="{"#b3261e" if i == 2 else "#5a3a12"}" text-anchor="middle" '
+                     f'font-family="Segoe Print, Comic Sans MS, cursive" font-weight="bold">{line}</text>')
         o += group(note, f"translate({x},{y}) rotate({r})")
     # PM from behind, rim-lit
     o += '<g transform="translate(52,30)">'
     back = "M196,450 C200,402 246,378 306,368 L434,368 C494,378 540,402 544,450Z"
     o += path(back, "#6d2b1e", GREEN, 5) + path(back, "none", INK, 1.5)
-    o += rect(338, 330, 64, 56, SKIN_SHADE)
+    o += path("M336,318 C337,340 335,356 326,372 L416,372 C407,356 405,340 406,318Z", SKIN_SHADE, GREEN, 3)
     # Hood, hanging down his back
     o += path("M298,376 C314,350 428,350 444,376 C462,404 432,452 371,458 C310,452 280,404 298,376Z", HOODIE, INK, 3)
     o += path("M306,376 C330,398 412,398 436,376 C420,362 322,362 306,376Z", "#5e2318", INK, 2)
     for s in (-1, 1):
         o += oval(370 + 60 * s, 296, 11, 18, SKIN_SHADE, f'stroke="{GREEN}" stroke-width="3"')
-    o += path("M310,296 C298,222 330,196 372,196 C414,194 442,226 430,296 C426,330 412,350 400,358 L382,350 L370,360 L356,350 L340,358 "
-              "C326,348 314,326 310,296Z", HAIR, GREEN, 4)
-    o += path("M334,232 C324,262 326,300 338,328 M366,216 C360,252 360,300 366,336 M402,228 C412,262 408,304 398,330",
+    # Hair, trimmed to a soft, rounded line at the nape as in side_head()
+    o += path("M310,292 C298,222 330,195 371,195 C412,195 444,222 432,292 C430,314 421,328 406,333 C384,339 358,339 336,333 "
+              "C321,328 312,314 310,292Z", HAIR, GREEN, 4)
+    o += path("M334,230 C325,256 326,286 335,312 M368,214 C363,246 363,286 367,320 M403,226 C412,254 411,286 402,312",
               stroke=HAIR_LIGHT, width=4, extra='opacity=".7"')
     return o + "</g>"
 

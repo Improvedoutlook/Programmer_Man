@@ -296,7 +296,7 @@ track, played from `Game.init`. It is now gated behind a new `audio_armed` flag 
 `Game`: on native the flag is `true` at init (`builtin.target.os.tag != .emscripten`)
 so desktop behaviour is byte-for-byte unchanged; on web it starts `false` and
 `Game.update` arms it on the first input via the new
-`controls.isAudioUnlockGesture()` (mouse button, key, or gamepad button — the same
+`controls.isUserGesture()` (mouse button, key, or gamepad button — the same
 event that unlocks the browser's WebAudio context). `armAudio()` then starts the
 opening track. Every later track (per-level music, game-over, victory, credits) was
 already started in response to input, so those need no change; SFX likewise become

@@ -17,6 +17,7 @@ const HackManager = @import("hack.zig").HackManager;
 const audio = @import("audio.zig");
 const touch = @import("touch.zig");
 const serverroom = @import("serverroom.zig");
+const Story = @import("story.zig").Story;
 const Upgrade = @import("upgrades.zig").Upgrade;
 
 // Web only: the custom shell's "Click to Start" button sets window.Module.pmStarted
@@ -27,6 +28,18 @@ const Upgrade = @import("upgrades.zig").Upgrade;
 // this extern symbol — is comptime-eliminated on native builds.
 extern fn emscripten_run_script_int(script: [*:0]const u8) c_int;
 
+/// Web only: the page scales the canvas with hard pixel edges, which suits the
+/// pixel art but not the origin story's smooth drawings.
+extern fn emscripten_run_script(script: [*:0]const u8) void;
+
+fn webSmoothScaling(smooth: bool) void {
+    if (builtin.target.os.tag != .emscripten) return;
+    emscripten_run_script(if (smooth)
+        "document.getElementById('canvas').style.imageRendering='auto'"
+    else
+        "document.getElementById('canvas').style.imageRendering=''");
+}
+
 fn webStartPressed() bool {
     if (builtin.target.os.tag != .emscripten) return false;
     return emscripten_run_script_int("(window.Module&&window.Module.pmStarted)?1:0") != 0;
@@ -34,6 +47,7 @@ fn webStartPressed() bool {
 
 pub const GameState = enum {
     opening,
+    origin_story,
     playing,
     paused,
     game_over,
@@ -151,6 +165,10 @@ const credit_lines = [_]CreditLine{
 
     .{ .text = "quantumelle  -  Jordan Trudgett", .size = 24, .color = credit_body },
     .{ .text = "A Hero Is Born", .size = 20, .color = credit_track },
+    .{ .text = "", .size = 24, .color = credit_body },
+
+    .{ .text = "Tad Miller", .size = 24, .color = credit_body },
+    .{ .text = "Amber Forest", .size = 20, .color = credit_track },
     .{ .text = "", .size = 50, .color = credit_body },
 
     .{ .text = "And finally...", .size = 28, .color = credit_body },
@@ -189,6 +207,7 @@ pub const Game = struct {
     game_over_music: ?audio.GameOverMusic,
     opening_music: ?audio.OpeningMusic,
     credits_music: ?audio.CreditsMusic,
+    origin_music: ?audio.OriginMusic,
     credits_scroll: f32,
     all_bugs_defeated: bool,
     terminal_pos: ?struct { x: i32, y: i32 },
@@ -205,6 +224,9 @@ pub const Game = struct {
     server_room: ?serverroom.ServerRoom,
     player_texture: ?rl.Texture2D,
     opening_texture: ?rl.Texture2D,
+    /// Seconds the title screen has been up with its music playing.
+    opening_timer: f32,
+    story: Story,
     game_complete: bool,
     has_gamepad: bool,
     gamepad_name: ?[:0]const u8,
@@ -234,6 +256,7 @@ pub const Game = struct {
         const game_over_music_player: ?audio.GameOverMusic = audio.GameOverMusic.init() catch null;
         const opening_music_player: ?audio.OpeningMusic = audio.OpeningMusic.init() catch null;
         const credits_music_player: ?audio.CreditsMusic = audio.CreditsMusic.init() catch null;
+        const origin_music_player: ?audio.OriginMusic = audio.OriginMusic.init() catch null;
 
         const player_texture = rl.loadTexture("assets/sprites/player.png") catch null;
         const opening_texture = rl.loadTexture("assets/images/PM_OpeningImage.png") catch null;
@@ -253,8 +276,11 @@ pub const Game = struct {
             .game_over_music = game_over_music_player,
             .opening_music = opening_music_player,
             .credits_music = credits_music_player,
+            .origin_music = origin_music_player,
             .credits_scroll = 0,
             .opening_texture = opening_texture,
+            .opening_timer = 0,
+            .story = Story.init(),
             .all_bugs_defeated = false,
             .terminal_pos = null,
             .server_door_pos = null,
@@ -300,6 +326,10 @@ pub const Game = struct {
         if (self.credits_music) |*credits_music| {
             credits_music.deinit();
         }
+        if (self.origin_music) |*origin_music| {
+            origin_music.deinit();
+        }
+        self.story.deinit();
         if (self.opening_texture) |tex| {
             rl.unloadTexture(tex);
         }
@@ -565,9 +595,9 @@ pub const Game = struct {
     pub fn update(self: *Self, dt: f32) void {
         // Hold off starting audio on web until the player starts the game: either
         // by clicking the shell's "Click to Start" button (webStartPressed) or by
-        // any input that lands on the canvas (isAudioUnlockGesture). On native
+        // any input that lands on the canvas (isUserGesture). On native
         // audio_armed is already true at init, so this is a no-op.
-        if (!self.audio_armed and (webStartPressed() or controls.isAudioUnlockGesture())) {
+        if (!self.audio_armed and (webStartPressed() or controls.isUserGesture())) {
             self.armAudio();
         }
 
@@ -577,6 +607,7 @@ pub const Game = struct {
             if (self.music) |*m| m.stop();
             if (self.victory_music) |*m| m.stop();
             if (self.opening_music) |*m| m.stop();
+            if (self.origin_music) |*m| m.stop();
             if (self.game_over_music) |*m| m.stop();
             if (self.credits_music) |*cm| cm.play();
             self.credits_scroll = 0;
@@ -625,8 +656,14 @@ pub const Game = struct {
             credits_music.update();
         }
 
+        // Update origin story music stream
+        if (self.origin_music) |*origin_music| {
+            origin_music.update();
+        }
+
         switch (self.state) {
-            .opening => self.updateOpening(input),
+            .opening => self.updateOpening(dt),
+            .origin_story => self.updateOriginStory(dt),
             .playing => self.updatePlaying(dt, input),
             .paused => self.updatePaused(dt, input),
             .game_over => self.updateGameOver(input),
@@ -690,14 +727,51 @@ pub const Game = struct {
         return if (disk.state == .carried) disk.upgrade else null;
     }
 
-    fn updateOpening(self: *Self, input: controls.FrameInput) void {
-        _ = input;
-        if (rl.isKeyPressed(.enter) or rl.isKeyPressed(.kp_enter) or controls.isAnyGamepadButtonPressed() or touch.anyTapPressed()) {
-            if (self.opening_music) |*m| {
-                m.stop();
-            }
-            self.state = .playing;
-            self.loadLevel(0);
+    /// The button that starts the game from the title screen.
+    fn startPressed() bool {
+        return rl.isKeyPressed(.enter) or rl.isKeyPressed(.kp_enter) or controls.isAnyGamepadButtonPressed() or touch.anyTapPressed();
+    }
+
+    fn startGame(self: *Self) void {
+        if (self.opening_music) |*m| m.stop();
+        self.state = .playing;
+        self.loadLevel(0);
+    }
+
+    /// Show the title screen from the top, with its music.
+    fn enterOpening(self: *Self) void {
+        self.state = .opening;
+        self.opening_timer = 0;
+        webSmoothScaling(false);
+        if (self.opening_music) |*m| m.play();
+    }
+
+    fn updateOpening(self: *Self, dt: f32) void {
+        if (startPressed()) {
+            self.startGame();
+            return;
+        }
+
+        // Left alone, the title screen gives way to the origin story. On web the
+        // clock waits for "Click to Start", which is when the music begins.
+        if (!self.audio_armed) return;
+        self.opening_timer += dt;
+        if (self.opening_timer >= config.STORY_DELAY) {
+            if (self.opening_music) |*m| m.stop();
+            if (self.origin_music) |*m| m.play();
+            self.story.restart();
+            webSmoothScaling(true);
+            self.state = .origin_story;
+        }
+    }
+
+    fn updateOriginStory(self: *Self, dt: f32) void {
+        // Any key, button, click or tap skips back to the title screen.
+        const finished = self.story.update(dt) or controls.isUserGesture();
+        if (self.origin_music) |*m| m.setFade(self.story.musicFade());
+        if (finished) {
+            if (self.origin_music) |*m| m.stop();
+            self.enterOpening();
         }
     }
 
@@ -935,10 +1009,13 @@ pub const Game = struct {
     }
 
     fn updateCredits(self: *Self, dt: f32, input: controls.FrameInput) void {
-        // Scroll the credits upward until the final line settles into place.
+        // Scroll the credits upward until the final line settles into place,
+        // faster for as long as the jump button (or a finger) is held down.
         const max_scroll = creditsMaxScroll();
         if (self.credits_scroll < max_scroll) {
-            self.credits_scroll += config.CREDITS_SCROLL_SPEED * dt;
+            const fast = input.jump_down or touch.isAnyDown();
+            const speed = if (fast) config.CREDITS_FAST_SCROLL_SPEED else config.CREDITS_SCROLL_SPEED;
+            self.credits_scroll += speed * dt;
             if (self.credits_scroll > max_scroll) self.credits_scroll = max_scroll;
         }
 
@@ -952,10 +1029,7 @@ pub const Game = struct {
             self.credits_scroll = 0;
             self.current_level = 0;
             self.resetRun();
-            self.state = .opening;
-            if (self.opening_music) |*opening_music| {
-                opening_music.play();
-            }
+            self.enterOpening();
         }
     }
 
@@ -971,6 +1045,16 @@ pub const Game = struct {
         return .{ .x = (rx / 100.0) * mag, .y = (ry / 100.0) * mag };
     }
 
+    /// A subtle flashing prompt, centered near the bottom of the screen.
+    fn renderPrompt(text: [:0]const u8, y: i32, font_size: i32) void {
+        const x = @divTrunc(config.GAME_WIDTH - rl.measureText(text, font_size), 2);
+        // Flash text using time (sine wave)
+        const time = @as(f32, @floatCast(rl.getTime()));
+        var color = config.HUD_COLOR;
+        color.a = @intFromFloat(127.0 + 127.0 * @sin(time * 4.0));
+        rl.drawText(text, x, y, font_size, color);
+    }
+
     pub fn render(self: *Self) void {
         if (self.state == .credits) {
             self.renderCredits();
@@ -983,6 +1067,12 @@ pub const Game = struct {
             }
             // Keep web touch buttons usable inside the room.
             touch.render(self.state);
+            return;
+        }
+
+        if (self.state == .origin_story) {
+            self.story.render();
+            renderPrompt("PRESS ANY BUTTON TO SKIP", config.GAME_HEIGHT - 32, 16);
             return;
         }
 
@@ -1003,17 +1093,7 @@ pub const Game = struct {
                 };
                 rl.drawTexturePro(tex, src, dest, rl.Vector2{ .x = 0, .y = 0 }, 0, rl.Color.white);
             }
-            // Draw a subtle flashing text prompt at the bottom of the screen
-            const text = "PRESS ENTER OR ANY CONTROLLER BUTTON TO START";
-            const font_size = 20;
-            const text_width = rl.measureText(text, font_size);
-            const x = @divTrunc(config.GAME_WIDTH - text_width, 2);
-            // Flash text using time (sine wave)
-            const time = @as(f32, @floatCast(rl.getTime()));
-            const alpha = @as(u8, @intFromFloat(127.0 + 127.0 * @sin(time * 4.0)));
-            var text_color = config.HUD_COLOR;
-            text_color.a = alpha;
-            rl.drawText(text, x, config.GAME_HEIGHT - 60, font_size, text_color);
+            renderPrompt("PRESS ENTER OR ANY CONTROLLER BUTTON TO START", config.GAME_HEIGHT - 60, 20);
             return;
         }
 
@@ -1290,6 +1370,16 @@ pub const Game = struct {
             }
 
             cursor_y += line_h;
+        }
+
+        // Mention the speed-up as the roll begins; it fades out before the text
+        // has climbed far, so nothing sits on top of the credits.
+        const hint_fade = std.math.clamp((200 - self.credits_scroll) / 60, 0, 1);
+        if (hint_fade > 0) {
+            const hint = if (touch.isActive()) "Hold to speed up" else if (self.has_gamepad) "Hold Space or A / Cross to speed up" else "Hold Space to speed up";
+            var hint_color = credit_dim;
+            hint_color.a = @intFromFloat(255 * hint_fade);
+            rl.drawText(hint, config.SCREEN_WIDTH - rl.measureText(hint, 16) - 16, 16, 16, hint_color);
         }
 
         // Once the roll has settled, show a gentle flashing restart prompt.
@@ -1605,6 +1695,7 @@ fn testGame() Game {
         .game_over_music = null,
         .opening_music = null,
         .credits_music = null,
+        .origin_music = null,
         .credits_scroll = 0,
         .all_bugs_defeated = false,
         .terminal_pos = null,
@@ -1615,6 +1706,8 @@ fn testGame() Game {
         .server_room = null,
         .player_texture = null,
         .opening_texture = null,
+        .opening_timer = 0,
+        .story = .{},
         .game_complete = false,
         .has_gamepad = false,
         .gamepad_name = null,
@@ -1935,6 +2028,57 @@ test "a new game after the credits starts with nothing from the last run" {
 
     game.loadLevel(0); // what the opening screen does
     try expectFreshRun(&game);
+}
+
+test "holding the jump button speeds up the credits until it is released" {
+    var game = testGame();
+    game.state = .credits;
+    var held = testInput(false);
+    held.jump_down = true;
+
+    game.updateCredits(1, testInput(false));
+    try std.testing.expectEqual(config.CREDITS_SCROLL_SPEED, game.credits_scroll);
+    game.updateCredits(1, held);
+    try std.testing.expectEqual(config.CREDITS_SCROLL_SPEED + config.CREDITS_FAST_SCROLL_SPEED, game.credits_scroll);
+    game.updateCredits(1, testInput(false));
+    try std.testing.expectEqual(2 * config.CREDITS_SCROLL_SPEED + config.CREDITS_FAST_SCROLL_SPEED, game.credits_scroll);
+
+    // Still held when the roll ends: it stops there and waits.
+    game.updateCredits(1000, held);
+    game.updateCredits(1, held);
+    try std.testing.expectEqual(Game.creditsMaxScroll(), game.credits_scroll);
+    try std.testing.expectEqual(GameState.credits, game.state);
+}
+
+test "the title screen gives way to the origin story and back again" {
+    var game = testGame();
+    game.state = .opening;
+
+    // Web: nothing counts down until the player clicks and the music starts.
+    game.audio_armed = false;
+    game.updateOpening(config.STORY_DELAY * 2);
+    try std.testing.expectEqual(GameState.opening, game.state);
+
+    game.audio_armed = true;
+    game.updateOpening(config.STORY_DELAY - 1);
+    try std.testing.expectEqual(GameState.opening, game.state);
+    game.updateOpening(1);
+    try std.testing.expectEqual(GameState.origin_story, game.state);
+
+    game.updateOriginStory(@import("story.zig").duration - 1);
+    try std.testing.expectEqual(GameState.origin_story, game.state);
+    game.updateOriginStory(1);
+    try std.testing.expectEqual(GameState.opening, game.state);
+
+    // The title gets its full time again, and so does the next showing.
+    game.updateOpening(config.STORY_DELAY - 1);
+    try std.testing.expectEqual(GameState.opening, game.state);
+    game.updateOpening(1);
+    game.updateOriginStory(1);
+    try std.testing.expectEqual(GameState.origin_story, game.state);
+
+    game.startGame();
+    try std.testing.expectEqual(GameState.playing, game.state);
 }
 
 test "the hardcoded fallback level can be finished without a disk or Server Room" {

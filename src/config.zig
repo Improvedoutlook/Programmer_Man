@@ -177,6 +177,12 @@ pub const SFX_VOLUME: f32 = 0.7;
 
 // Credits screen
 pub const CREDITS_SCROLL_SPEED: f32 = 20.0; // pixels/second — slow, chill, reflective pace
+pub const CREDITS_FAST_SCROLL_SPEED: f32 = 120.0; // pixels/second — while the jump button is held
+
+// Origin story (plays when the title screen is left alone)
+pub const STORY_DELAY: f32 = 30.0; // seconds of title music before the story starts
+pub const STORY_PANEL_TIME: f32 = 12.0; // seconds each panel stays up, fades included
+pub const STORY_FADE_TIME: f32 = 1.0; // seconds to fade a panel in or out
 
 // Server Room scene
 pub const ROOM_WALK_SPEED: f32 = 160.0; // pixels/second — PM's stroll inside the room

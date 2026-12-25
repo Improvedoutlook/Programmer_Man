@@ -226,6 +226,7 @@ const shared_reference = [_]ReferenceEntry{
     .{ .row = .{ .label = "Confirm", .keyboard = "Enter / E", .pad = "X / Square" } },
     .{ .row = .{ .label = "Pause", .keyboard = "Esc / P", .pad = "Start" } },
     .{ .row = .{ .label = "Restart", .keyboard = "R", .pad = "X / Square" } },
+    .{ .row = .{ .label = "Speed up credits", .keyboard = "hold Space / W / Up", .pad = "hold A / Cross" } },
     .{ .gap = 8 },
     .{ .note = "Hold the run key with a direction to sprint." },
     .{ .note = "Confirm opens the Server Room door and submits the PR at the terminal." },
@@ -242,6 +243,7 @@ const web_reference = [_]ReferenceEntry{
     .{ .row = .{ .label = "Run", .keyboard = "swipe further out", .pad = "" } },
     .{ .row = .{ .label = "Hack", .keyboard = "tap the highlighted platform", .pad = "" } },
     .{ .row = .{ .label = "Pause", .keyboard = "tap the top-right button", .pad = "" } },
+    .{ .row = .{ .label = "Speed up credits", .keyboard = "hold anywhere", .pad = "" } },
     .{ .gap = 12 },
     .{ .section = "BROWSER" },
     .{ .row = .{ .label = "Fullscreen", .keyboard = "F  or  the corner button", .pad = "" } },
@@ -583,11 +585,11 @@ pub fn isAnyInputPressed() bool {
 
 /// True if the user produced any input this frame that a browser accepts as a
 /// gesture to unlock its WebAudio context (mouse button, keyboard key, or
-/// gamepad button). Used by the web audio-unlock gate
+/// gamepad button). Used to skip the origin story and by the web audio-unlock gate
 /// (PM_BrowserGameplay.md Phase 4). A mouse click is the most likely first
 /// gesture on a web page, so it is checked explicitly here in addition to the
 /// key/gamepad coverage from isAnyInputPressed().
-pub fn isAudioUnlockGesture() bool {
+pub fn isUserGesture() bool {
     if (rl.isMouseButtonPressed(.left) or rl.isMouseButtonPressed(.right)) return true;
     if (touch.anyTapPressed()) return true;
     return isAnyInputPressed();

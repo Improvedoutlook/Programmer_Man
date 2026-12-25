@@ -291,6 +291,11 @@ pub fn anyTapPressed() bool {
     return is_web and fresh_tap;
 }
 
+/// True while any finger is on the screen. The credits roll faster meanwhile.
+pub fn isAnyDown() bool {
+    return is_web and rl.getTouchPointCount() > 0;
+}
+
 /// True once any touch has been seen this session. Used to decide whether to
 /// draw the on-screen controls at all, so desktop (mouse/keyboard) users never
 /// see them.

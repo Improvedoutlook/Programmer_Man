@@ -25,7 +25,8 @@ Programmer_Man is a retro-style platformer where you play as a programmer naviga
 - **Scoring system**: +100 points per red bug, +200 per green beetle (2x on a power stomp), +500 for optimizing the system, +100 for finding a disk, +250 for installing it
 - **Lives and hit points**: 3 lives with 3 hit points each (4 with the Extra Hit Point upgrade), and a respawn at the start of the level when a life is lost
 - **Opening screen**: Animated title screen with music before the first level
-- **End credits**: Scrolling credits roll with its own music after the final level
+- **Origin story**: Leave the title screen alone for 30 seconds and it tells how PM ended up inside the computer, in six illustrated panels with their own music (press any button to skip back to the title screen)
+- **End credits**: Scrolling credits roll with its own music after the final level (hold jump to speed them up)
 - **Flexible input**: Keyboard, gamepad (desktop **and** in the browser), and on-screen touch controls
 - **Plays everywhere**: Native desktop build plus a WebAssembly build that runs in any browser — including tablets/phones via touch
 
@@ -42,6 +43,7 @@ Programmer_Man is a retro-style platformer where you play as a programmer naviga
 | Confirm (doors, terminals, submit PR) | `Enter` or `E` | `X` / Square | Tap anywhere |
 | Pause | `P` or `Escape` | Start | ❚❚ button (top-right) |
 | Restart (after game over) | `R` | `X` / Square | Tap anywhere / RESTART button |
+| Speed up the credits | Hold `Space`, `W`, or `↑` | Hold `A` / Cross | Hold anywhere |
 
 Double Jump and Hack only work once their [upgrade](#upgrades) is installed. In
 the browser, `F` toggles fullscreen.
@@ -384,7 +386,7 @@ static host:
 - ✅ Graphics rendering (procedural tiles/enemies; player sprite support)
 - ✅ Audio playback (SFX and music streaming)
 - ✅ Parallax background and decorative elements
-- ✅ Game states (opening screen, playing, paused, server room, game over, victory/level-complete, end credits)
+- ✅ Game states (opening screen, origin story, playing, paused, server room, game over, victory/level-complete, end credits)
 - ✅ Power stomp (high fall speed = double points + screen shake) and simultaneous double-bug stomp
 - ✅ Server Room dual objective (`serverroom.zig`) — chaotic vs. ordered background lights, per-level room variants, optimizing-script terminal, upgrade kiosk, score bonus
 - ✅ End-credits roll with dedicated music
@@ -414,6 +416,7 @@ tile-based-raylib-game/
 │   ├── serverroom.zig  # Server Room scene — optimizing-script terminal, upgrade kiosk, per-level variants
 │   ├── upgrades.zig    # Upgrade types, the set PM owns, names & descriptions
 │   ├── hack.zig        # Hackable platforms — targeting, charge, launch, cooldown
+│   ├── story.zig       # Origin story panels, text & timing
 │   ├── audio.zig       # Music + SFX playback
 │   ├── background.zig  # Parallax/background effects
 │   ├── gamecontrollerdb.txt # Extra controller mappings
@@ -430,9 +433,10 @@ tile-based-raylib-game/
 │   │   ├── jump.wav
 │   │   ├── pounce.wav
 │   │   └── stomp.wav
-│   ├── music/          # Title, level, victory, server-room, and credits tracks (9 files)
+│   ├── music/          # Title, origin-story, level, victory, server-room, and credits tracks (10 files)
 │   ├── images/
 │   │   ├── PM_OpeningImage.png
+│   │   ├── PM_OriginStory1..6.png # Drawn by tools/make_origin_story.py
 │   │   └── Screenshot.png
 │   └── sprites/
 │       └── player.png

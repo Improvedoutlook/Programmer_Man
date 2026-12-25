@@ -73,6 +73,27 @@ pub fn main() !void {
             background.render(game.getCameraWorldX());
             game.render();
             rl.endDrawing();
+        } else if (game.state == .origin_story) {
+            // The story's artwork is smooth and high resolution, so skip the
+            // 800×600 FBO and draw it straight at the window's own resolution.
+            const window_width: f32 = @floatFromInt(rl.getScreenWidth());
+            const window_height: f32 = @floatFromInt(rl.getScreenHeight());
+            const scale = calculateScale(config.GAME_WIDTH, config.GAME_HEIGHT, rl.getScreenWidth(), rl.getScreenHeight());
+            const letterbox = rl.Camera2D{
+                .offset = .{
+                    .x = (window_width - @as(f32, @floatFromInt(config.GAME_WIDTH)) * scale) / 2.0,
+                    .y = (window_height - @as(f32, @floatFromInt(config.GAME_HEIGHT)) * scale) / 2.0,
+                },
+                .target = .{ .x = 0, .y = 0 },
+                .rotation = 0,
+                .zoom = scale,
+            };
+            rl.beginDrawing();
+            rl.clearBackground(rl.Color.black);
+            letterbox.begin();
+            game.render();
+            letterbox.end();
+            rl.endDrawing();
         } else {
             // Native: render to a fixed 800×600 FBO, then scale+letterbox to
             // fit whatever size window the user has opened.
@@ -111,7 +132,7 @@ pub fn main() !void {
     //
     // Graceful teardown alone doesn't guarantee that. raylib's shutdown path can
     // block indefinitely on Windows — miniaudio's WASAPI device uninit inside
-    // closeAudioDevice() is the usual suspect, and unloading five streaming
+    // closeAudioDevice() is the usual suspect, and unloading six streaming
     // rl.Music handles first gives it plenty of chances. So we arm a watchdog
     // thread FIRST, then tear down: whichever finishes first ends the process.
     //
@@ -195,6 +216,7 @@ test {
     _ = @import("hack.zig");
     _ = @import("player.zig");
     _ = @import("serverroom.zig");
+    _ = @import("story.zig");
     _ = @import("tilemap.zig");
     _ = @import("touch.zig");
     _ = @import("upgrades.zig");

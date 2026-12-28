@@ -37,6 +37,10 @@ var upgrade_installed_loaded: bool = false;
 var hack_launch_sound: rl.Sound = undefined;
 var hack_launch_loaded: bool = false;
 
+// PM's shoes on a hard turn (see generateSkidWave).
+var skid_sound: rl.Sound = undefined;
+var skid_loaded: bool = false;
+
 const sfx_paths = [SFX_COUNT][:0]const u8{
     "assets/audio/jump.wav",
     "assets/audio/pounce.wav",
@@ -74,6 +78,11 @@ pub fn loadSfx() void {
     hack_launch_sound = rl.loadSoundFromWave(hack_wave);
     rl.unloadWave(hack_wave);
     hack_launch_loaded = true;
+
+    const skid_wave = generateSkidWave();
+    skid_sound = rl.loadSoundFromWave(skid_wave);
+    rl.unloadWave(skid_wave);
+    skid_loaded = true;
 
     sfx_loaded = true;
 }
@@ -294,6 +303,60 @@ fn generateHackLaunchWave() rl.Wave {
     return wave;
 }
 
+/// Play the scuff of a hard turn. `volume` is 0.0 to 1.0.
+pub fn playSkid(volume: f32) void {
+    if (!skid_loaded) return;
+    if (skid_sound.frameCount == 0) return;
+    rl.setSoundVolume(skid_sound, volume);
+    rl.playSound(skid_sound);
+}
+
+/// Synthesize a short scuff of noise with a falling shoe squeak in it. Same format as
+/// generatePowWave.
+fn generateSkidWave() rl.Wave {
+    const sample_rate: u32 = 22050;
+    const sr_f: f32 = @floatFromInt(sample_rate);
+    const duration: f32 = 0.2;
+    const frame_count: u32 = @intFromFloat(sr_f * duration);
+
+    var wave = rl.Wave{
+        .frameCount = frame_count,
+        .sampleRate = sample_rate,
+        .sampleSize = 16,
+        .channels = 1,
+        .data = undefined,
+    };
+
+    const data_size = frame_count * @sizeOf(i16);
+    wave.data = @ptrCast(rl.memAlloc(@intCast(data_size)));
+    const samples: [*]i16 = @ptrCast(@alignCast(wave.data));
+
+    var rng: u32 = 0x5C1D_D057;
+    var smooth: f32 = 0; // low-passed noise, so it scuffs rather than hisses
+    var phase: f32 = 0; // in cycles, kept in 0..1
+
+    var i: u32 = 0;
+    while (i < frame_count) : (i += 1) {
+        const t: f32 = @as(f32, @floatFromInt(i)) / sr_f;
+        const progress: f32 = t / duration;
+
+        rng = rng *% 1_664_525 +% 1_013_904_223;
+        const noise: f32 = (@as(f32, @floatFromInt(rng >> 8 & 0xFFFF)) / 32768.0) - 1.0;
+        smooth += (noise - smooth) * 0.45;
+
+        // The squeak wavers as it falls, like rubber catching on the floor.
+        const freq: f32 = 1150.0 - 450.0 * progress + 60.0 * @sin(t * 2.0 * std.math.pi * 45.0);
+        phase = @mod(phase + freq / sr_f, 1.0);
+        const squeak: f32 = @sin(phase * 2.0 * std.math.pi);
+
+        const attack: f32 = @min(t / 0.008, 1.0);
+        const fade: f32 = (1.0 - progress) * (1.0 - progress); // reaches zero at the end
+        samples[i] = @intFromFloat(std.math.tanh(smooth * 1.3 + squeak * 0.35) * attack * fade * 24000.0);
+    }
+
+    return wave;
+}
+
 /// Play a sound effect with the given volume (0.0 to 1.0).
 pub fn playSfx(sfx: SfxType, volume: f32) void {
     if (!sfx_loaded) return;
@@ -336,6 +399,11 @@ pub fn unloadSfx() void {
         rl.unloadSound(hack_launch_sound);
     }
     hack_launch_loaded = false;
+
+    if (skid_loaded and skid_sound.frameCount > 0) {
+        rl.unloadSound(skid_sound);
+    }
+    skid_loaded = false;
 
     sfx_loaded = false;
 }

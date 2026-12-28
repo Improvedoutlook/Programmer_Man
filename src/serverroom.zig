@@ -120,6 +120,7 @@ fn lightSignal(time: f32, seed: i32, index: i32, chaos: bool, speed: f32) f32 {
 pub const ServerRoom = struct {
     variant: u8, // = current level (0..3): selects palette + decor
     pm_x: f32, // PM's x in room space; y is fixed on the floor
+    pm_vx: f32,
     facing_right: bool,
     moving: bool, // walking this frame → play the run cycle
     anim_frame: u8, // 0..3 walk-cycle frame
@@ -139,6 +140,7 @@ pub const ServerRoom = struct {
         return .{
             .variant = variant,
             .pm_x = 60.0,
+            .pm_vx = 0,
             .facing_right = true,
             .moving = false,
             .anim_frame = 0,
@@ -170,12 +172,13 @@ pub const ServerRoom = struct {
         // Walk left/right — no gravity, no jumping, clamped to the room.
         if (input.move_x < 0) self.facing_right = false;
         if (input.move_x > 0) self.facing_right = true;
-        self.pm_x += input.move_x * config.ROOM_WALK_SPEED * dt;
-        if (self.pm_x < PM_MIN_X) self.pm_x = PM_MIN_X;
-        if (self.pm_x > PM_MAX_X) self.pm_x = PM_MAX_X;
+        self.pm_vx = config.GROUND_MOMENTUM.apply(self.pm_vx, input.move_x * config.ROOM_WALK_SPEED, dt);
+        const new_x = self.pm_x + self.pm_vx * dt;
+        self.pm_x = std.math.clamp(new_x, PM_MIN_X, PM_MAX_X);
+        if (self.pm_x != new_x) self.pm_vx = 0; // walked into a wall
 
         // Advance the walk cycle while moving; snap back to the idle pose at rest.
-        self.moving = input.move_x != 0;
+        self.moving = input.move_x != 0 or self.pm_vx != 0;
         if (self.moving) {
             self.anim_timer += dt;
             if (self.anim_timer >= RUN_FRAME_DURATION) {

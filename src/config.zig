@@ -3,6 +3,24 @@
 const rl = @import("raylib");
 const Upgrade = @import("upgrades.zig").Upgrade;
 
+pub const Momentum = struct {
+    accel: f32, // speeding up
+    friction: f32, // slowing down: input released, or moving faster than it asks for
+    turn: f32, // braking while the input points the other way
+
+    /// Move `vx` toward the speed the input asks for, over `dt` seconds.
+    pub fn apply(self: Momentum, vx: f32, target: f32, dt: f32) f32 {
+        const rate = if (vx * target < 0)
+            self.turn
+        else if (@abs(target) > @abs(vx))
+            self.accel
+        else
+            self.friction;
+        const step = rate * dt;
+        return vx + @max(-step, @min(step, target - vx));
+    }
+};
+
 // Internal game resolution (fixed for consistent gameplay)
 pub const GAME_WIDTH: i32 = 800;
 pub const GAME_HEIGHT: i32 = 600;
@@ -30,7 +48,7 @@ pub const PLAYER_WALK_SPEED: f32 = 200.0; // pixels/second — default pace
 pub const PLAYER_GRAVITY: f32 = 1200.0; // pixels/second²
 pub const PLAYER_JUMP_IMPULSE: f32 = 450.0; // pixels/second
 pub const PLAYER_MAX_FALL_SPEED: f32 = 900.0; // pixels/second
-pub const PLAYER_AIR_CONTROL: f32 = 0.6; // 60% of ground acceleration
+pub const PLAYER_AIR_CONTROL: f32 = 0.6; // top speed in the air, as a fraction of ground speed
 pub const PLAYER_BOUNCE_FACTOR: f32 = 0.6; // 60% of jump impulse on stomp
 pub const GAMEPAD_AXIS_DEADZONE: f32 = 0.25;
 pub const MAX_GAMEPADS: i32 = 4;
@@ -40,6 +58,23 @@ pub const MAX_GAMEPADS: i32 = 4;
 // existing levels were tuned around still clears exactly as it always did;
 // running is purely additive on top.
 pub const PLAYER_RUN_SPEED: f32 = 330.0; // pixels/second — 1.65x a walk
+// Momentum: how fast PM's speed changes, in pixels/second². The rates are constant,
+// so the distance he slides grows with the square of his speed: ~14px (under a tile)
+// from a walk and ~39px from a run.
+pub const GROUND_MOMENTUM = Momentum{ .accel = 1600.0, .friction = 1400.0, .turn = 2600.0 };
+// Levels are tuned around the air speed cap, so `friction` also has to shed the extra
+// takeoff speed quickly. At 1000 it adds under 9px of reach to a running jump; much
+// lower and jumps start clearing gaps they shouldn't.
+pub const AIR_MOMENTUM = Momentum{ .accel = 1200.0, .friction = 1000.0, .turn = 1800.0 };
+// Reversing on the ground faster than this kicks up dust and a skid sound. Above walking
+// speed, so only turning around from a run does it.
+pub const SKID_MIN_SPEED: f32 = 220.0;
+pub const SKID_DUST_TIME: f32 = 0.35; // seconds the dust lasts
+// Knockback from a hit PM survives: a short, low hop away from what hit him. It lifts
+// him ~6px. Keep that under 8, or he can come down on the bug that hit him and stomp it.
+pub const KNOCKBACK_SPEED: f32 = 220.0; // pixels/second, sideways
+pub const KNOCKBACK_HOP: f32 = 120.0; // pixels/second, upward
+pub const INVINCIBLE_BLINK_ALPHA: u8 = 90; // PM's opacity on the faint half of each blink
 // Taller jump when taking off at a run. Apex height goes as the square of the
 // impulse, so 1.12x of 450 lifts the apex from ~84px to ~106px — a touch over
 // one extra tile, enough to feel earned without trivialising a climb.

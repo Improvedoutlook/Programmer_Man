@@ -183,7 +183,7 @@ pub const SparkManager = struct {
 
             if (rl.checkCollisionRecs(player_rect, spark_rect)) {
                 // Player hit by spark - takes damage
-                player.takeDamage();
+                player.hitFrom(spark_rect.x + spark_rect.width / 2);
                 // We don't deactivate the spark - it continues falling
             }
         }

@@ -59,10 +59,15 @@ the canvas, so the controls never cover the game.
 **Running.** Holding the run modifier with a direction moves Programmer_Man at
 1.65x his walking pace, switches him to a full-stride sprint animation, and — if
 you press jump while he is already running — adds a little extra lift, enough to
-clear a gap or a ledge a walking jump can't. Let go of the direction and he
-drops straight back to the subdued walk cycle. Every jump you need to finish a
+clear a gap or a ledge a walking jump can't. Every jump you need to finish a
 level can be made at a walk; the one thing that asks for a running jump is Level
 1's optional disk.
+
+**Momentum.** Programmer_Man takes a moment to get up to speed, slides to a stop,
+and skids before reversing. The faster he is going, the further he slides: under
+a tile from a walk, about two and a half from a run. Reversing out of a run also
+kicks up a puff of dust and a skid sound. The numbers to tune are
+`GROUND_MOMENTUM` and `AIR_MOMENTUM` in `src/config.zig`.
 
 Gamepads work natively **and** in the browser (Web Gamepad API). On a touch
 device the pause button appears automatically the first time you touch the
@@ -124,7 +129,8 @@ Notes:
 - **Run Speed**: 330 pixels/second
 - **Gravity**: 1200 pixels/second²
 - **Jump Impulse**: 450 pixels/second (12% more from a run, 20% more with High Jump)
-- **Air Control**: 60% of ground speed
+- **Air Control**: 60% of ground speed; takeoff speed eases down to it
+- **Momentum**: speeds up at 1600, slows at 1400, and brakes for a turn at 2600 pixels/second² on the ground
 - **Variable Jump**: Release jump early for shorter jumps
 
 ### Combat
@@ -134,7 +140,8 @@ Notes:
 - Stomping two bugs at the same spot at once gives an extra bounce
 - Touching a bug from the side or below, or being hit by a falling spark, costs one hit point
 - Losing every hit point costs a life, and so does falling into a pit
-- Brief invincibility after taking a hit or respawning
+- A hit knocks you back a little, without taking away control
+- Brief invincibility after taking a hit or respawning; you can still stomp bugs during it
 
 ### Enemy types
 

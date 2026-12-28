@@ -801,12 +801,11 @@ pub const BugManager = struct {
     /// Resolve player/bug overlaps for this frame. Returns true if the player
     /// pulled off a *power stomp* (smashing a bug while falling fast, e.g. from a
     /// big jump off a high platform) so the caller can trigger a screen shake.
+    /// Invincibility only blocks damage (see takeDamage): PM can still stomp.
     pub fn checkPlayerCollision(self: *Self, player: *Player, dt: f32) bool {
-        if (player.invincible_timer > 0) return false;
-
         var power_stomped = false;
         var any_stomp = false;
-        var took_damage = false;
+        var hit_x: ?f32 = null; // where the bug that hurts PM is
         const player_rect = player.getRect();
 
         // Snapshot the fall velocity and foot position once, before resolving any
@@ -865,7 +864,7 @@ pub const BugManager = struct {
                 }
                 any_stomp = true;
             } else {
-                took_damage = true;
+                hit_x = bug.x;
             }
         }
 
@@ -876,8 +875,8 @@ pub const BugManager = struct {
         // of damage.
         if (any_stomp) {
             player.bounce();
-        } else if (took_damage) {
-            player.takeDamage();
+        } else if (hit_x) |x| {
+            player.hitFrom(x);
         }
 
         return power_stomped;
@@ -929,4 +928,73 @@ test "a launched enemy flies off, hurts nobody, and counts until it is gone" {
 
     while (elapsed < config.HACK_LAUNCH_TIME + 0.1) : (elapsed += dt) bugs.update(dt, &tilemap, 0, 0);
     try std.testing.expectEqual(@as(usize, 0), bugs.getActiveCount());
+}
+
+test "PM can stomp while invincible, and touching a bug's side still doesn't hurt him" {
+    const dt: f32 = 1.0 / 60.0;
+    var bugs = BugManager.init();
+    bugs.spawn(10, 20, true, config.BUG_WALK_SPEED, .walker, .bug);
+    const bug = &bugs.bugs[0];
+    var player = Player.init();
+    player.takeDamage();
+    const health = player.health;
+    try std.testing.expect(player.invincible_timer > 0);
+
+    // Walking into it.
+    player.x = bug.x;
+    player.y = bug.y;
+    player.vy = 0;
+    _ = bugs.checkPlayerCollision(&player, dt);
+    try std.testing.expectEqual(health, player.health);
+    try std.testing.expect(bug.state == .walking);
+
+    // Dropping onto it.
+    player.y = bug.getRect().y + 2;
+    player.vy = 200;
+    _ = bugs.checkPlayerCollision(&player, dt);
+    try std.testing.expect(bug.state == .dying);
+    try std.testing.expect(player.vy < 0); // bounced
+    try std.testing.expectEqual(config.POINTS_PER_STOMP, player.score);
+    try std.testing.expectEqual(health, player.health);
+
+    // Once it wears off, the side of a bug hurts again.
+    bugs.spawn(20, 20, true, config.BUG_WALK_SPEED, .walker, .bug);
+    player.x = bugs.bugs[1].x;
+    player.y = bugs.bugs[1].y;
+    player.vy = 0;
+    player.invincible_timer = 0;
+    _ = bugs.checkPlayerCollision(&player, dt);
+    try std.testing.expectEqual(health - 1, player.health);
+}
+
+test "being knocked back never stomps the enemy that did it" {
+    const dt: f32 = 1.0 / 60.0;
+    for ([_]BugKind{ .bug, .beetle }) |kind| {
+        // Whichever way PM is holding, on level ground.
+        for ([_]f32{ -1, 0, 1 }) |hold| {
+            var tilemap = Tilemap.initDefault();
+            for (0..config.TILES_X) |x| tilemap.setTile(@intCast(x), 20, .solid);
+            var bugs = BugManager.init();
+            bugs.spawn(20, 20, false, config.BUG_WALK_SPEED, .walker, kind);
+            const bug = &bugs.bugs[0];
+            bug.y = 20 * config.TILE_SIZE;
+
+            var player = Player.init();
+            player.x = bug.x - 15;
+            player.y = bug.y;
+            player.on_ground = true;
+            player.move_input = hold;
+            var hopped = false;
+            for (0..60) |_| {
+                player.update(dt, &tilemap);
+                bugs.update(dt, &tilemap, player.x, player.y);
+                _ = bugs.checkPlayerCollision(&player, dt);
+                if (player.vy < -50) hopped = true;
+                try std.testing.expect(bug.state == .walking);
+            }
+            try std.testing.expect(hopped);
+            try std.testing.expect(player.on_ground);
+            try std.testing.expectEqual(config.BASE_HEALTH - 1, player.health);
+        }
+    }
 }

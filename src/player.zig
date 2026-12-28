@@ -3,6 +3,7 @@
 const std = @import("std");
 const rl = @import("raylib");
 const config = @import("config.zig");
+const audio = @import("audio.zig");
 const controls = @import("controls.zig");
 const Tilemap = @import("tilemap.zig").Tilemap;
 const Upgrade = @import("upgrades.zig").Upgrade;
@@ -85,6 +86,8 @@ pub const Player = struct {
     // Velocity
     vx: f32,
     vy: f32,
+    move_input: f32, // direction held, -1 to 1; update() eases vx toward it
+    run_held: bool, // run modifier held with a direction, right now
 
     // State
     state: PlayerState,
@@ -94,11 +97,15 @@ pub const Player = struct {
     jump_held: bool,
     coyote_timer: f32, // NEW: Allows jumping shortly after leaving platform
     jump_buffer_timer: f32, // NEW: Remembers jump press before landing
-    running: bool, // run modifier held *and* a direction pressed
+    running: bool, // run modifier held with a direction, or still slowing down from a run
     jump_impulse: f32, // impulse the current jump left the ground with
     air_jump_ready: bool, // Double Jump: the mid-air jump hasn't been used since landing
     air_jump_burst: rl.Vector2, // where the last mid-air jump happened
     air_jump_burst_timer: f32,
+    skidding: bool, // in the middle of a hard turn
+    skid_dust: rl.Vector2, // where the last hard turn began
+    skid_dust_dir: f32, // the way he was sliding: -1 or 1
+    skid_dust_timer: f32,
 
     // Animation
     anim_frame: u8,
@@ -124,6 +131,8 @@ pub const Player = struct {
             .y = @as(f32, @floatFromInt(config.SPAWN_TILE_Y * config.TILE_SIZE)), // Feet at top of ground tile
             .vx = 0,
             .vy = 0,
+            .move_input = 0,
+            .run_held = false,
             .state = .idle,
             .facing_right = true,
             .on_ground = false,
@@ -136,6 +145,10 @@ pub const Player = struct {
             .air_jump_ready = true,
             .air_jump_burst = .{ .x = 0, .y = 0 },
             .air_jump_burst_timer = 0,
+            .skidding = false,
+            .skid_dust = .{ .x = 0, .y = 0 },
+            .skid_dust_dir = 1,
+            .skid_dust_timer = 0,
             .anim_frame = 0,
             .anim_timer = 0,
             .lives = config.INITIAL_LIVES,
@@ -180,13 +193,12 @@ pub const Player = struct {
         // holding it while standing still doesn't arm a taller jump. Once
         // airborne the run latches until landing: letting go of the stick at the
         // apex shouldn't snap the sprite out of its sprint pose mid-flight.
+        // On the ground it lasts until he has slowed to a walk.
         const wants_run = input.run_down and move_input != 0;
-        self.running = if (self.on_ground) wants_run else (self.running or wants_run);
-
-        // Apply acceleration based on ground/air state
-        const accel_factor = if (self.on_ground) 1.0 else config.PLAYER_AIR_CONTROL;
-        const speed = if (self.running) config.PLAYER_RUN_SPEED else config.PLAYER_WALK_SPEED;
-        self.vx = move_input * speed * accel_factor;
+        const still_fast = !self.on_ground or @abs(self.vx) > config.PLAYER_WALK_SPEED;
+        self.running = wants_run or (self.running and still_fast);
+        self.run_held = wants_run;
+        self.move_input = move_input;
 
         // Jump input - set buffer timer when jump is pressed
         if (input.jump_pressed) {
@@ -195,9 +207,39 @@ pub const Player = struct {
         self.jump_held = input.jump_down;
     }
 
+    /// Ease vx toward the speed the held direction asks for.
+    fn applyMomentum(self: *Self, dt: f32) void {
+        if (self.on_ground) {
+            const speed = if (self.run_held) config.PLAYER_RUN_SPEED else config.PLAYER_WALK_SPEED;
+            self.vx = config.GROUND_MOMENTUM.apply(self.vx, self.move_input * speed, dt);
+        } else {
+            const speed = if (self.running) config.PLAYER_RUN_SPEED else config.PLAYER_WALK_SPEED;
+            self.vx = config.AIR_MOMENTUM.apply(self.vx, self.move_input * speed * config.PLAYER_AIR_CONTROL, dt);
+        }
+    }
+
+    /// Kick up dust, once, as PM starts to reverse out of a run.
+    fn updateSkid(self: *Self, dt: f32) void {
+        if (self.skid_dust_timer > 0) self.skid_dust_timer -= dt;
+
+        const reversing = self.on_ground and self.vx * self.move_input < 0;
+        if (reversing and !self.skidding and @abs(self.vx) >= config.SKID_MIN_SPEED) {
+            self.skidding = true;
+            self.skid_dust_dir = std.math.sign(self.vx);
+            self.skid_dust = .{ .x = self.x, .y = self.y };
+            self.skid_dust_timer = config.SKID_DUST_TIME;
+            audio.playSkid(config.SFX_VOLUME);
+        } else if (!reversing) {
+            self.skidding = false;
+        }
+    }
+
     /// Movement and collision with the level's tiles. Call updatePose afterwards, once
     /// moving platforms have had their say in whether PM is on the ground.
     pub fn update(self: *Self, dt: f32, tilemap: *const Tilemap) void {
+        self.updateSkid(dt); // before the turn starts braking him
+        self.applyMomentum(dt);
+
         // Here rather than on landing, so moving platforms refresh it too.
         if (self.on_ground) self.air_jump_ready = true;
         if (self.air_jump_burst_timer > 0) self.air_jump_burst_timer -= dt;
@@ -445,6 +487,24 @@ pub const Player = struct {
         }
     }
 
+    /// Take a hit from something at `source_x`, and get knocked away from it.
+    pub fn hitFrom(self: *Self, source_x: f32) void {
+        if (self.invincible_timer > 0) return;
+
+        const lives = self.lives;
+        self.takeDamage();
+        if (self.lives < lives) return; // respawned elsewhere, or dead
+
+        const away: f32 = if (self.x != source_x)
+            std.math.sign(self.x - source_x)
+        else if (self.facing_right) -1 else 1;
+        self.vx = away * config.KNOCKBACK_SPEED;
+        self.vy = @min(self.vy, -config.KNOCKBACK_HOP); // don't cut a jump short
+        // The hop mustn't swallow a jump pressed just after the hit.
+        if (self.on_ground) self.coyote_timer = 0.1;
+        self.on_ground = false;
+    }
+
     // Keep addHealth for power-ups later
     pub fn addHealth(self: *Self) void {
         if (self.health < self.maxHealth()) {
@@ -463,11 +523,13 @@ pub const Player = struct {
 
     pub fn render(self: *const Self, texture: rl.Texture2D) void {
         self.renderAirJumpBurst();
+        self.renderSkidDust();
 
-        // Blinking effect when invincible
+        // Blink when invincible, but never vanish: the player still has to aim.
+        var tint = rl.Color.white; // white tint = draw texture as-is
         if (self.invincible_timer > 0) {
             const blink: i32 = @as(i32, @intFromFloat(self.invincible_timer * 10)) & 1;
-            if (blink == 0) return;
+            if (blink == 0) tint.a = config.INVINCIBLE_BLINK_ALPHA;
         }
 
         const rect = self.getRect();
@@ -484,7 +546,7 @@ pub const Player = struct {
             rect, // where on screen to draw it
             .{ .x = 0, .y = 0 }, // origin point (top-left, no rotation)
             0.0, // rotation
-            rl.Color.white, // white tint = draw texture as-is
+            tint,
         );
     }
 
@@ -503,6 +565,27 @@ pub const Player = struct {
                 .y = self.air_jump_burst.y + (1.0 - @abs(side) * 0.6) * 18.0 * progress - 2.0,
                 .width = 4,
                 .height = 4,
+            }, color);
+        }
+    }
+
+    /// Dust thrown up ahead of PM's shoes, the way he was sliding.
+    fn renderSkidDust(self: *const Self) void {
+        if (self.skid_dust_timer <= 0) return;
+        const progress = 1.0 - self.skid_dust_timer / config.SKID_DUST_TIME;
+        const spread = 1.0 - (1.0 - progress) * (1.0 - progress); // quick at first, then hangs
+        const color = rl.Color{ .r = 214, .g = 204, .b = 184, .a = @intFromFloat(230.0 * (1.0 - progress)) };
+
+        const count = 8;
+        for (0..count) |i| {
+            const along = @as(f32, @floatFromInt(i)) / (count - 1); // 0 to 1
+            const height: f32 = if (i % 2 == 0) 14 else 7;
+            const size: f32 = (if (i % 2 == 0) @as(f32, 6) else 4) * (1.0 - 0.4 * progress);
+            rl.drawRectangleRec(.{
+                .x = self.skid_dust.x + self.skid_dust_dir * (6.0 + (10.0 + 34.0 * along) * spread) - size / 2,
+                .y = self.skid_dust.y - size - height * (1.0 - 0.5 * along) * spread,
+                .width = size,
+                .height = size,
             }, color);
         }
     }
@@ -710,4 +793,143 @@ test "high jump does not raise the mid-air jump" {
     testAirborne(&player);
     try std.testing.expect(testPressJump(&player, &tilemap));
     try std.testing.expectEqual(config.PLAYER_JUMP_IMPULSE * config.AIR_JUMP_MULTIPLIER, player.jump_impulse);
+}
+
+/// Hold `move_x` (and maybe run) for `seconds`. `grounded` pins PM to the ground, or
+/// holds him in mid-air, in an empty level.
+fn testMove(player: *Player, move_x: f32, run: bool, grounded: bool, seconds: f32) void {
+    const dt: f32 = 1.0 / 240.0;
+    const tilemap = Tilemap.initDefault();
+    var elapsed: f32 = 0;
+    while (elapsed < seconds) : (elapsed += dt) {
+        player.y = 300;
+        player.vy = 0;
+        player.on_ground = grounded;
+        player.handleInput(.{
+            .move_x = move_x,
+            .jump_pressed = false,
+            .jump_down = false,
+            .run_down = run,
+            .submit_pressed = false,
+            .pause_pressed = false,
+            .restart_pressed = false,
+            .hack_pressed = false,
+            .has_gamepad = false,
+            .gamepad_name = null,
+        });
+        player.update(dt, &tilemap);
+    }
+}
+
+/// How far PM slides after letting go of a direction held on the ground.
+fn testSlide(run: bool) f32 {
+    var player = Player.init();
+    player.x = 200;
+    testMove(&player, 1, run, true, 0.5);
+    const from = player.x;
+    testMove(&player, 0, false, true, 0.5);
+    std.debug.assert(player.vx == 0);
+    return player.x - from;
+}
+
+test "PM slides to a stop, further from a run than from a walk" {
+    try std.testing.expectApproxEqAbs(@as(f32, 14), testSlide(false), 1);
+    try std.testing.expectApproxEqAbs(@as(f32, 39), testSlide(true), 1);
+}
+
+test "PM reaches full speed, and reversing carries him on before he turns" {
+    var player = Player.init();
+    player.x = 300;
+    testMove(&player, 1, true, true, 0.5);
+    try std.testing.expectEqual(config.PLAYER_RUN_SPEED, player.vx);
+
+    testMove(&player, -1, true, true, 0.05);
+    try std.testing.expect(player.vx > 0); // still skidding
+    try std.testing.expect(!player.facing_right); // but he answers at once
+    testMove(&player, -1, true, true, 0.5);
+    try std.testing.expectEqual(-config.PLAYER_RUN_SPEED, player.vx);
+
+    // Letting go of run eases down to a walk, and he stops sprinting there.
+    testMove(&player, -1, false, true, 0.02);
+    try std.testing.expect(player.running);
+    testMove(&player, -1, false, true, 0.3);
+    try std.testing.expect(!player.running);
+    try std.testing.expectEqual(-config.PLAYER_WALK_SPEED, player.vx);
+}
+
+test "takeoff speed barely lengthens a jump" {
+    for ([_]bool{ false, true }) |run| {
+        var player = Player.init();
+        player.x = 200;
+        testMove(&player, 1, run, true, 0.5);
+        const from = player.x;
+        testMove(&player, 1, run, false, 0.75);
+        const speed = if (run) config.PLAYER_RUN_SPEED else config.PLAYER_WALK_SPEED;
+        const extra = player.x - from - speed * config.PLAYER_AIR_CONTROL * 0.75;
+        try std.testing.expect(extra >= 0); // never shorter: every old jump still clears
+        try std.testing.expect(extra < 11);
+    }
+}
+
+test "only reversing out of a run on the ground kicks up dust, once per turn" {
+    const Case = struct { run: bool, grounded: bool, dust: bool };
+    for ([_]Case{
+        .{ .run = true, .grounded = true, .dust = true },
+        .{ .run = false, .grounded = true, .dust = false },
+        .{ .run = true, .grounded = false, .dust = false },
+    }) |case| {
+        var player = Player.init();
+        player.x = 300;
+        testMove(&player, 1, case.run, true, 0.5);
+        try std.testing.expect(player.skid_dust_timer <= 0); // not for just running
+        testMove(&player, -1, case.run, case.grounded, 0.02);
+        try std.testing.expectEqual(case.dust, player.skid_dust_timer > 0);
+        if (!case.dust) continue;
+
+        try std.testing.expectEqual(@as(f32, 1), player.skid_dust_dir);
+        const began = player.skid_dust.x;
+        testMove(&player, -1, true, true, 0.5);
+        try std.testing.expectEqual(began, player.skid_dust.x);
+        try std.testing.expect(player.skid_dust_timer <= 0);
+
+        // Turning back again is a new skid, the other way.
+        testMove(&player, 1, true, true, 0.02);
+        try std.testing.expect(player.skid_dust_timer > 0);
+        try std.testing.expectEqual(@as(f32, -1), player.skid_dust_dir);
+    }
+
+    // Letting go slides to a stop without one.
+    var player = Player.init();
+    player.x = 300;
+    testMove(&player, 1, true, true, 0.5);
+    testMove(&player, 0, false, true, 0.5);
+    try std.testing.expect(player.skid_dust_timer <= 0);
+}
+
+test "a hit knocks PM away from its source, but a lost life doesn't" {
+    for ([_]f32{ -5, 5 }) |offset| {
+        var player = Player.init();
+        player.on_ground = true;
+        player.hitFrom(player.x + offset);
+        try std.testing.expectEqual(config.BASE_HEALTH - 1, player.health);
+        try std.testing.expect(player.vx * offset < 0);
+        try std.testing.expect(player.vy < 0);
+
+        // Another hit while he is invincible does nothing.
+        const vx = player.vx;
+        player.hitFrom(player.x - offset);
+        try std.testing.expectEqual(vx, player.vx);
+        try std.testing.expectEqual(config.BASE_HEALTH - 1, player.health);
+
+        // He can still jump right away.
+        const tilemap = Tilemap.initDefault();
+        try std.testing.expect(testPressJump(&player, &tilemap));
+    }
+
+    var player = Player.init();
+    player.health = 1;
+    player.hitFrom(player.x + 5);
+    try std.testing.expectEqual(config.INITIAL_LIVES - 1, player.lives);
+    try std.testing.expectEqual(@as(f32, 0), player.vx);
+    try std.testing.expectEqual(@as(f32, 0), player.vy);
 }

@@ -851,6 +851,7 @@ pub const Game = struct {
                 self.tilemap.system_optimized,
                 self.carriedUpgrade(),
             );
+            self.player.vx = 0; // or he would slide on when he comes back out
             self.state = .server_room;
             // Swap the level track for the Server Room theme.
             if (self.music) |*music| music.switchTrack(server_room_music);

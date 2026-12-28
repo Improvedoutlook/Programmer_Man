@@ -14,6 +14,7 @@ const rl = @import("raylib");
 const config = @import("config.zig");
 const controls = @import("controls.zig");
 const pm_sprite = @import("pm_sprite.zig");
+const room_sprite = @import("room_sprite.zig");
 const touch = @import("touch.zig");
 const Upgrade = @import("upgrades.zig").Upgrade;
 
@@ -122,6 +123,7 @@ pub const ServerRoom = struct {
     disk: ?Upgrade, // the disk PM brought in, or null if he has none
     install_state: InstallState,
     install_timer: f32,
+    thumbs_up_left: f32, // seconds of thumbs up PM still owes the player
 
     const Self = @This();
 
@@ -142,6 +144,7 @@ pub const ServerRoom = struct {
             .disk = carried,
             .install_state = .idle,
             .install_timer = 0,
+            .thumbs_up_left = 0,
         };
     }
 
@@ -182,6 +185,15 @@ pub const ServerRoom = struct {
             self.anim_frame = (self.anim_frame + 1) % count;
         }
 
+        // Thumbs up once he is standing still. Walking off cuts it short.
+        if (self.thumbs_up_left > 0) {
+            if (!moving) {
+                self.thumbs_up_left -= dt;
+            } else if (self.thumbs_up_left < config.THUMBS_UP_TIME) {
+                self.thumbs_up_left = 0;
+            }
+        }
+
         // Reveal the script one line per interval; finish once past the last.
         if (self.script_state == .running) {
             self.script_timer += dt;
@@ -202,6 +214,7 @@ pub const ServerRoom = struct {
             if (self.install_timer >= config.DISK_INSTALL_TIME) {
                 self.install_state = .done;
                 events.upgrade_installed = self.disk; // fired exactly once
+                self.thumbs_up_left = config.THUMBS_UP_TIME;
             }
         }
 
@@ -222,27 +235,37 @@ pub const ServerRoom = struct {
         return events;
     }
 
-    pub fn render(self: *const Self, player_texture: ?rl.Texture2D, time: f32, has_gamepad: bool) void {
+    pub fn render(self: *const Self, player_texture: ?rl.Texture2D, room_texture: ?rl.Texture2D, time: f32, has_gamepad: bool) void {
         const pal = paletteFor(self.variant);
         const chaos = self.script_state != .done;
 
-        // Wall + floor fill the whole framebuffer (covers the level backdrop).
-        rl.drawRectangle(0, 0, config.GAME_WIDTH, config.GAME_HEIGHT, pal.wall);
-        rl.drawRectangle(0, @intFromFloat(FLOOR_Y), config.GAME_WIDTH, config.GAME_HEIGHT - @as(i32, @intFromFloat(FLOOR_Y)), pal.floor);
-        rl.drawRectangle(0, @intFromFloat(FLOOR_Y), config.GAME_WIDTH, 2, pal.accent);
-
-        self.renderDecor(pal, time, chaos);
-        self.renderRacks(pal, time, chaos);
-        self.renderDoor(pal);
-        self.renderKiosk(pal, time);
-        self.renderTerminal(pal, time);
+        renderShell(room_texture, pal);
+        self.renderDecor(room_texture, pal, time, chaos);
+        self.renderRacks(room_texture, pal, time, chaos);
+        renderDoor(room_texture, pal);
+        self.renderKiosk(room_texture, pal, time);
+        self.renderTerminal(room_texture, time);
         self.renderPM(player_texture);
         self.renderHints(has_gamepad);
         self.renderResultCard(has_gamepad);
     }
 
-    /// Back-wall server racks with LED columns (chaotic flicker → ordered chase).
-    fn renderRacks(self: *const Self, pal: Palette, time: f32, chaos: bool) void {
+    /// Wall, floor and ceiling, which cover the whole screen.
+    fn renderShell(texture: ?rl.Texture2D, pal: Palette) void {
+        const floor: i32 = @intFromFloat(FLOOR_Y);
+        rl.drawRectangle(0, 0, config.GAME_WIDTH, floor, pal.wall);
+        rl.drawRectangle(0, floor, config.GAME_WIDTH, config.GAME_HEIGHT - floor, pal.floor);
+
+        // The art is mid-gray, so its tints are brighter than the colors they come out as.
+        room_sprite.tile(texture, .wall, 0, 0, 10, 5, brighten(pal.wall, 1.7));
+        room_sprite.tile(texture, .floor, 0, floor, 10, 1, brighten(pal.floor, 2.9));
+        // Darker toward the ceiling, so the furniture stands out below.
+        rl.drawRectangleGradientV(0, 0, config.GAME_WIDTH, 300, rl.Color{ .r = 0, .g = 0, .b = 0, .a = 120 }, rl.Color.blank);
+        rl.drawRectangle(0, floor, config.GAME_WIDTH, 2, pal.accent);
+    }
+
+    /// Server racks with rows of lights (chaotic flicker → ordered chase).
+    fn renderRacks(self: *const Self, texture: ?rl.Texture2D, pal: Palette, time: f32, chaos: bool) void {
         // Variant 0 gets a third rack; the others get two (their signature decor
         // fills the extra space).
         const rack_count: i32 = if (self.variant == 0) 3 else 2;
@@ -252,156 +275,117 @@ pub const ServerRoom = struct {
         var r: i32 = 0;
         while (r < rack_count) : (r += 1) {
             const x = start_x + r * spacing;
-            self.drawRack(x, pal, time, chaos, r * 97 + 13);
+            room_sprite.draw(texture, .cables, x, 26, rl.Color.white);
+            drawRack(texture, x, pal, time, chaos, r * 97 + 13);
+        }
+        // Over the tops of the cables.
+        room_sprite.tile(texture, .ceiling, 0, 0, 10, 1, brighten(pal.wall, 2.2));
+        for (0..10) |i| {
+            const x: i32 = @as(i32, @intCast(i)) * 80 + 26;
+            rl.drawRectangle(x, 19, 22, 3, pal.accent);
+            rl.drawRectangleGradientV(x - 6, 22, 34, 60, withAlpha(pal.accent, 40), withAlpha(pal.accent, 0));
         }
     }
 
-    fn drawRack(self: *const Self, x: i32, pal: Palette, time: f32, chaos: bool, seed: i32) void {
-        _ = self;
-        const w: i32 = 72;
+    fn drawRack(texture: ?rl.Texture2D, x: i32, pal: Palette, time: f32, chaos: bool, seed: i32) void {
         const top: i32 = 210;
-        const bottom: i32 = @intFromFloat(FLOOR_Y);
-        const h = bottom - top;
+        room_sprite.draw(texture, .rack, x, top, rl.Color.white);
 
-        rl.drawRectangle(x, top, w, h, rl.Color{ .r = 14, .g = 18, .b = 22, .a = 255 });
-        rl.drawRectangleLines(x, top, w, h, rl.Color{ .r = pal.accent.r, .g = pal.accent.g, .b = pal.accent.b, .a = 80 });
-
-        // Rows of small LEDs down the cabinet face.
-        var row: i32 = 0;
-        var ly: i32 = top + 14;
-        while (ly < bottom - 14) : (ly += 18) {
-            var col: i32 = 0;
-            while (col < 3) : (col += 1) {
-                const lx = x + 12 + col * 18;
-                const sig = lightSignal(time, seed, row * 3 + col, chaos, 3.0);
-                const on = sig >= 0.5;
-                const c = if (on) pal.accent else term_dim;
-                rl.drawRectangle(lx, ly, 8, 6, c);
+        // Three lights in the sockets of each of its 15 units.
+        for (0..15) |row| {
+            for (0..3) |col| {
+                const lx = x + 10 + @as(i32, @intCast(col)) * 7;
+                const ly = top + 14 + @as(i32, @intCast(row)) * 18;
+                const on = lightSignal(time, seed, @intCast(row * 3 + col), chaos, 3.0) >= 0.5;
+                if (on) rl.drawRectangle(lx - 2, ly - 2, 8, 8, withAlpha(pal.accent, 70));
+                rl.drawRectangle(lx, ly, 4, 4, if (on) pal.accent else term_dim);
+                if (on) rl.drawRectangle(lx + 1, ly + 1, 2, 2, withAlpha(rl.Color.white, 170));
             }
-            row += 1;
         }
     }
 
     /// One signature decor element per variant, everything else shared.
-    fn renderDecor(self: *const Self, pal: Palette, time: f32, chaos: bool) void {
+    fn renderDecor(self: *const Self, texture: ?rl.Texture2D, pal: Palette, time: f32, chaos: bool) void {
         switch (self.variant) {
-            0 => {
-                // Motherboard — a hanging cable bundle draped from the ceiling.
-                var i: i32 = 0;
-                while (i < 5) : (i += 1) {
-                    const bx: f32 = 90.0 + @as(f32, @floatFromInt(i)) * 10.0;
-                    const sag: f32 = 60.0 + @as(f32, @floatFromInt(i)) * 8.0;
-                    rl.drawLineEx(
-                        .{ .x = bx, .y = 0 },
-                        .{ .x = bx + 40, .y = sag },
-                        3.0,
-                        rl.Color{ .r = 40, .g = 60, .b = 70, .a = 255 },
-                    );
-                }
-            },
+            0 => {}, // Motherboard — a third rack instead
             1 => {
                 // Cooling Bay — two wall-mounted spinning fans.
-                drawFan(430, 150, 40, time, pal.accent);
-                drawFan(560, 150, 40, time, pal.accent);
+                for ([_]i32{ 430, 560 }) |cx| {
+                    room_sprite.draw(texture, .fan, cx - 44, 106, rl.Color.white);
+                    room_sprite.drawBlades(texture, @floatFromInt(cx), 150, @mod(time * 230.0, 360.0));
+                }
             },
             2 => {
-                // Core Chamber — two glowing energy-conduit columns.
-                var i: i32 = 0;
-                while (i < 2) : (i += 1) {
-                    const cx: i32 = 430 + i * 130;
-                    const glow = lightSignal(time, cx, 0, chaos, 1.5);
-                    const a: u8 = @intFromFloat(90.0 + glow * 140.0);
-                    rl.drawRectangle(cx, 150, 22, 350, rl.Color{ .r = 40, .g = 20, .b = 24, .a = 255 });
-                    rl.drawRectangle(cx + 4, 150, 14, 350, rl.Color{ .r = pal.accent.r, .g = pal.accent.g, .b = pal.accent.b, .a = a });
+                // Core Chamber — two glowing energy conduits.
+                for ([_]i32{ 392, 452 }) |x| {
+                    room_sprite.tile(texture, .conduit, x, 0, 1, 5, rl.Color.white);
+                    const glow = lightSignal(time, x, 0, chaos, 1.5);
+                    // Between the brackets, which are 14 tall and 50 apart.
+                    for (0..10) |i| {
+                        const y: i32 = @as(i32, @intCast(i)) * 50 + 18;
+                        const h = @min(36, @as(i32, @intFromFloat(FLOOR_Y)) - y);
+                        rl.drawRectangle(x + 9, y, 22, h, withAlpha(pal.accent, @intFromFloat(60.0 + glow * 110.0)));
+                        rl.drawRectangle(x + 15, y, 10, h, withAlpha(pal.accent, @intFromFloat(110.0 + glow * 140.0)));
+                        rl.drawRectangle(x + 18, y, 4, h, withAlpha(rl.Color.white, @intFromFloat(60.0 + glow * 150.0)));
+                    }
                 }
             },
             else => {
-                // Silicon Ascent — an antenna/relay mast with a blinking beacon.
-                const mx: i32 = 470;
-                rl.drawRectangle(mx - 3, 120, 6, 380, rl.Color{ .r = 90, .g = 96, .b = 120, .a = 255 });
-                rl.drawTriangle(
-                    .{ .x = @floatFromInt(mx), .y = 90 },
-                    .{ .x = @floatFromInt(mx - 22), .y = 130 },
-                    .{ .x = @floatFromInt(mx + 22), .y = 130 },
-                    rl.Color{ .r = 70, .g = 78, .b = 100, .a = 200 },
-                );
+                // Silicon Ascent — a relay mast with a blinking beacon.
+                const x: i32 = 418;
+                const y: i32 = 88;
+                room_sprite.draw(texture, .mast, x, y, rl.Color.white);
                 const beacon_on = lightSignal(time, 7, 0, chaos, 2.0) >= 0.5;
-                const beacon = if (beacon_on) pal.accent else term_dim;
-                rl.drawCircle(mx, 90, 5, beacon);
+                if (beacon_on) {
+                    rl.drawCircle(x + 28, y + 8, 20, withAlpha(pal.accent, 50));
+                    rl.drawCircle(x + 28, y + 8, 13, withAlpha(pal.accent, 70));
+                }
+                rl.drawRectangle(x + 24, y + 4, 9, 9, if (beacon_on) pal.accent else term_dim);
             },
         }
     }
 
-    fn renderDoor(self: *const Self, pal: Palette) void {
-        _ = self;
-        // Left-edge doorway PM walks back through to the level.
-        const x: i32 = 24;
-        const y: i32 = 380;
-        const w: i32 = 56;
-        const h: i32 = @as(i32, @intFromFloat(FLOOR_Y)) - y;
-
-        rl.drawRectangle(x, y, w, h, rl.Color{ .r = 30, .g = 34, .b = 40, .a = 255 });
-        rl.drawRectangle(x + 6, y + 8, w - 12, h - 8, rl.Color{ .r = 16, .g = 20, .b = 26, .a = 255 });
-        rl.drawRectangleLines(x, y, w, h, rl.Color{ .r = pal.accent.r, .g = pal.accent.g, .b = pal.accent.b, .a = 120 });
-
-        const label = "EXIT";
-        const size = 10;
-        const lw = rl.measureText(label, size);
-        rl.drawText(label, x + @divTrunc(w - lw, 2), y - 14, size, pal.accent);
+    /// Left-edge doorway PM walks back through to the level.
+    fn renderDoor(texture: ?rl.Texture2D, pal: Palette) void {
+        const x: i32 = 20;
+        const y: i32 = 368;
+        room_sprite.draw(texture, .door, x, y, rl.Color.white);
+        drawCenteredText("EXIT", x + 32, y + 3, 10, pal.accent);
     }
 
     /// The upgrade terminal, in the gap between the door and the first rack. Its
     /// screen sits higher than PM's head so he never hides it while using it.
-    fn renderKiosk(self: *const Self, pal: Palette, time: f32) void {
-        const x: i32 = 104;
-        const w: i32 = 52;
-        const cx = x + @divTrunc(w, 2);
-        const floor: i32 = @intFromFloat(FLOOR_Y);
-        const body_y: i32 = 416;
-
-        const casing = rl.Color{ .r = 30, .g = 34, .b = 40, .a = 255 };
-        const dark = rl.Color{ .r = 8, .g = 12, .b = 10, .a = 255 };
-        const trim = rl.Color{ .r = pal.accent.r, .g = pal.accent.g, .b = pal.accent.b, .a = 120 };
-
-        // Body, with the disk slot in its face.
-        rl.drawRectangle(x, body_y, w, floor - body_y, casing);
-        rl.drawRectangleLines(x, body_y, w, floor - body_y, trim);
-        rl.drawRectangle(cx - 14, body_y + 14, 28, 6, dark);
-
-        // The screen overhangs the body a little to fit its longest message.
-        const screen_w: i32 = 68;
-        const screen_h: i32 = 36;
-        const screen_x = cx - @divTrunc(screen_w, 2);
-        const screen_y = body_y - screen_h;
-        rl.drawRectangle(screen_x, screen_y, screen_w, screen_h, casing);
-        rl.drawRectangle(screen_x + 2, screen_y + 2, screen_w - 4, screen_h - 4, dark);
-        rl.drawRectangleLines(screen_x, screen_y, screen_w, screen_h, trim);
-        drawCenteredText("UPGRADE", cx, screen_y - 14, 10, pal.accent);
+    fn renderKiosk(self: *const Self, texture: ?rl.Texture2D, pal: Palette, time: f32) void {
+        const x: i32 = 92;
+        const y: i32 = 374;
+        const cx = x + 38;
+        room_sprite.draw(texture, .kiosk, x, y, rl.Color.white);
+        drawCenteredText("UPGRADE", cx, y - 14, 10, pal.accent);
 
         const disk = self.disk orelse {
-            drawCenteredText("NO DISK", cx, screen_y + 13, 10, term_dim);
+            drawCenteredText("NO DISK", cx, y + 17, 10, term_dim);
             return;
         };
         const disk_color = config.upgradeColor(disk);
 
         switch (self.install_state) {
             .idle => if (@sin(time * 6.0) > 0.0) {
-                drawCenteredText("INSERT", cx, screen_y + 7, 10, disk_color);
-                drawCenteredText("DISK", cx, screen_y + 19, 10, disk_color);
+                drawCenteredText("INSERT", cx, y + 11, 10, disk_color);
+                drawCenteredText("DISK", cx, y + 23, 10, disk_color);
             },
             .installing => {
-                const bar_w: i32 = screen_w - 16;
+                const bar_w: i32 = 52;
                 const progress = @min(self.install_timer / config.DISK_INSTALL_TIME, 1.0);
                 const fill: i32 = @intFromFloat(progress * @as(f32, @floatFromInt(bar_w - 4)));
-                rl.drawRectangleLines(screen_x + 8, screen_y + 12, bar_w, 12, disk_color);
-                rl.drawRectangle(screen_x + 10, screen_y + 14, fill, 8, disk_color);
+                rl.drawRectangleLines(cx - bar_w / 2, y + 16, bar_w, 12, disk_color);
+                rl.drawRectangle(cx - bar_w / 2 + 2, y + 18, fill, 8, disk_color);
             },
-            .done => drawCenteredText("INSTALLED", cx, screen_y + 13, 10, term_green),
+            .done => drawCenteredText("INSTALLED", cx, y + 17, 10, term_green),
         }
 
         // The inserted disk's edge, showing in the slot.
         if (self.install_state != .idle) {
-            rl.drawRectangle(cx - 11, body_y + 16, 22, 2, disk_color);
+            rl.drawRectangle(cx - 11, y + 56, 22, 3, disk_color);
         }
     }
 
@@ -433,46 +417,59 @@ pub const ServerRoom = struct {
         }
     }
 
-    fn renderTerminal(self: *const Self, pal: Palette, time: f32) void {
-        // Desk + monitor at the right side of the room.
-        const desk_x: i32 = 520;
-        const desk_w: i32 = 250;
-        rl.drawRectangle(desk_x, 470, desk_w, 30, rl.Color{ .r = 30, .g = 34, .b = 40, .a = 255 });
+    /// The desk and big monitor at the right side of the room.
+    fn renderTerminal(self: *const Self, texture: ?rl.Texture2D, time: f32) void {
+        const x: i32 = 506;
+        const y: i32 = 230;
+        room_sprite.draw(texture, .desk, x, y, rl.Color.white);
+        rl.drawRectangle(x + 238, y + 232, 10, 4, if (self.script_state == .done) term_green else rl.Color{ .r = 255, .g = 170, .b = 50, .a = 255 });
 
-        const mon_x: i32 = 528;
-        const mon_y: i32 = 250;
-        const mon_w: i32 = 234;
-        const mon_h: i32 = 210;
-        rl.drawRectangle(mon_x - 4, mon_y - 4, mon_w + 8, mon_h + 8, rl.Color{ .r = 20, .g = 24, .b = 30, .a = 255 });
-        rl.drawRectangle(mon_x, mon_y, mon_w, mon_h, rl.Color{ .r = 8, .g = 12, .b = 10, .a = 255 });
-        rl.drawRectangleLines(mon_x, mon_y, mon_w, mon_h, rl.Color{ .r = pal.accent.r, .g = pal.accent.g, .b = pal.accent.b, .a = 90 });
+        const screen_x = x + 22;
+        const screen_y = y + 18;
+        const screen_w: i32 = 234;
+        if (self.script_state != .idle) { // the glass lights up with the text on it
+            rl.drawRectangle(screen_x + 1, screen_y + 1, screen_w - 2, 204, withAlpha(term_green, 14));
+        }
 
         // Scrolling script output. raylib does not wrap, so pick the largest font
         // size at which even the widest line stays inside the bezel — that keeps
         // the longest line ("...DEGRADED") on screen no matter how the script text
         // is edited later.
-        const inner_w = mon_w - 20; // 8px left pad + a right margin off the bezel
+        const inner_w = screen_w - 20; // 8px left pad + a right margin off the bezel
         var fs: i32 = 11;
         while (fs > 7 and widestScriptLine(fs) > inner_w) : (fs -= 1) {}
         const line_h = fs + 5;
 
-        var ty: i32 = mon_y + 8;
+        var ty: i32 = screen_y + 8;
         for (script_lines[0..self.lines_shown]) |line| {
-            rl.drawText(line, mon_x + 8, ty, fs, term_green);
+            rl.drawText(line, screen_x + 8, ty, fs, term_green);
             ty += line_h;
         }
+        if (self.script_state == .idle) rl.drawText("$", screen_x + 8, ty, fs, term_green);
 
-        // Blinking cursor while the script is running.
-        if (self.script_state == .running and @sin(time * 6.0) > 0.0) {
-            rl.drawText("_", mon_x + 8, ty, fs, term_green);
+        // Blinking cursor until the script is done.
+        if (self.script_state != .done and @sin(time * 6.0) > 0.0) {
+            rl.drawText("_", screen_x + (if (self.script_state == .idle) @as(i32, 18) else 8), ty, fs, term_green);
         }
+    }
+
+    fn givingThumbsUp(self: *const Self) bool {
+        return self.thumbs_up_left > 0 and !self.moving;
+    }
+
+    fn pmPose(self: *const Self) pm_sprite.Pose {
+        if (self.moving) return .{ .walk = self.anim_frame };
+        if (self.givingThumbsUp()) return .{ .thumbs_up = 1 - self.thumbs_up_left / config.THUMBS_UP_TIME };
+        return .{ .idle = self.anim_frame };
     }
 
     fn renderPM(self: *const Self, player_texture: ?rl.Texture2D) void {
         if (player_texture) |tex| {
-            const pose: pm_sprite.Pose = if (self.moving) .{ .walk = self.anim_frame } else .{ .idle = self.anim_frame };
             // Whole pixels, so the art stays sharp.
-            pm_sprite.draw(tex, pose, .{ .x = @round(self.pm_x), .y = FLOOR_Y }, self.facing_right, 1, rl.Color.white);
+            const feet = rl.Vector2{ .x = @round(self.pm_x), .y = FLOOR_Y };
+            // Never mirrored for the thumbs up, where he faces the player.
+            const facing_right = self.facing_right or self.givingThumbsUp();
+            pm_sprite.draw(tex, self.pmPose(), feet, facing_right, 1, rl.Color.white);
         } else {
             rl.drawRectangleRec(.{ .x = self.pm_x - PM_W / 2.0, .y = FLOOR_Y - PM_H, .width = PM_W, .height = PM_H }, config.PLAYER_COLOR);
         }
@@ -523,30 +520,17 @@ fn widestScriptLine(fs: i32) i32 {
     return widest;
 }
 
-/// A local spinning-fan draw (variant 1 decor), modeled on Tilemap.drawCoolingFan.
-fn drawFan(cx: i32, cy: i32, radius: i32, time: f32, accent: rl.Color) void {
-    const tau = @as(f32, std.math.pi * 2.0);
-    const spin = time * 4.0;
-    const blade_count: i32 = 5;
+fn withAlpha(color: rl.Color, alpha: u8) rl.Color {
+    return .{ .r = color.r, .g = color.g, .b = color.b, .a = alpha };
+}
 
-    rl.drawCircle(cx, cy, @floatFromInt(radius + 4), rl.Color{ .r = 40, .g = 50, .b = 60, .a = 255 });
-    rl.drawCircle(cx, cy, @floatFromInt(radius - 4), rl.Color{ .r = 14, .g = 20, .b = 26, .a = 255 });
-
-    var blade: i32 = 0;
-    while (blade < blade_count) : (blade += 1) {
-        const angle = spin + (@as(f32, @floatFromInt(blade)) * tau / @as(f32, @floatFromInt(blade_count)));
-        const root_r = @as(f32, @floatFromInt(radius)) * 0.18;
-        const tip_r = @as(f32, @floatFromInt(radius)) * 0.78;
-        const fx = @as(f32, @floatFromInt(cx));
-        const fy = @as(f32, @floatFromInt(cy));
-        rl.drawTriangle(
-            .{ .x = fx + @cos(angle) * root_r, .y = fy + @sin(angle) * root_r },
-            .{ .x = fx + @cos(angle - 0.4) * tip_r, .y = fy + @sin(angle - 0.4) * tip_r },
-            .{ .x = fx + @cos(angle + 0.4) * tip_r, .y = fy + @sin(angle + 0.4) * tip_r },
-            rl.Color{ .r = accent.r, .g = accent.g, .b = accent.b, .a = 180 },
-        );
-    }
-    rl.drawCircle(cx, cy, 5, rl.Color{ .r = 170, .g = 188, .b = 204, .a = 210 });
+fn brighten(color: rl.Color, amount: f32) rl.Color {
+    const scale = struct {
+        fn channel(value: u8, by: f32) u8 {
+            return @intFromFloat(@min(@as(f32, @floatFromInt(value)) * by, 255.0));
+        }
+    }.channel;
+    return .{ .r = scale(color.r, amount), .g = scale(color.g, amount), .b = scale(color.b, amount), .a = color.a };
 }
 
 fn drawCenteredText(text: [:0]const u8, cx: i32, y: i32, size: i32, color: rl.Color) void {
@@ -653,4 +637,34 @@ test "submit at the kiosk with no disk does nothing" {
     try std.testing.expectEqual(@as(u32, 0), seen.scripts + seen.installs + seen.exits);
     try std.testing.expectEqual(InstallState.idle, room.install_state);
     try std.testing.expectEqual(ScriptState.idle, room.script_state);
+}
+
+test "PM gives one thumbs up for a new upgrade, once he is standing still" {
+    const dt: f32 = 1.0 / 60.0;
+    var walk = testInput(false);
+    walk.move_x = 1;
+
+    // Standing at the kiosk: it starts at once and lasts THUMBS_UP_TIME.
+    var room = ServerRoom.enter(0, false, .hack);
+    _ = testVisit(&room, AT_KIOSK, config.DISK_INSTALL_TIME - 0.1);
+    try std.testing.expect(room.pmPose() == .idle);
+    _ = testVisit(&room, AT_KIOSK, 0.2);
+    try std.testing.expect(room.pmPose() == .thumbs_up);
+    _ = testVisit(&room, AT_KIOSK, config.THUMBS_UP_TIME);
+    try std.testing.expect(room.pmPose() == .idle);
+
+    // Walking when the install finishes: he waits until he stops.
+    room = ServerRoom.enter(0, false, .hack);
+    _ = testVisit(&room, AT_KIOSK, config.DISK_INSTALL_TIME - 0.1);
+    for (0..30) |_| _ = room.update(dt, walk);
+    try std.testing.expectEqual(InstallState.done, room.install_state);
+    try std.testing.expect(room.pmPose() == .walk);
+    for (0..30) |_| _ = room.update(dt, testInput(false));
+    try std.testing.expect(room.pmPose() == .thumbs_up);
+
+    // Walking off partway through ends it for good.
+    for (0..5) |_| _ = room.update(dt, walk);
+    try std.testing.expect(room.pmPose() == .walk);
+    for (0..30) |_| _ = room.update(dt, testInput(false));
+    try std.testing.expect(room.pmPose() == .idle);
 }

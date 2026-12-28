@@ -22,6 +22,7 @@ pub const Pose = union(enum) {
     apex,
     fall,
     skid,
+    thumbs_up: f32, // how far through the gesture he is, 0 to 1
 
     fn cell(self: Pose) struct { column: u8, row: u8 } {
         return switch (self) {
@@ -32,6 +33,10 @@ pub const Pose = union(enum) {
             .apex => .{ .column = 1, .row = 3 },
             .fall => .{ .column = 2, .row = 3 },
             .skid => .{ .column = 3, .row = 3 },
+            .thumbs_up => |progress| .{
+                .column = if (progress < 0.1 or progress > 0.92) 4 else if (progress < 0.4) 5 else 6,
+                .row = 3,
+            },
         };
     }
 };

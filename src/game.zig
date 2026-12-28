@@ -227,6 +227,7 @@ pub const Game = struct {
     bug_texture: ?rl.Texture2D,
     tile_texture: ?rl.Texture2D,
     terminal_texture: ?rl.Texture2D,
+    room_texture: ?rl.Texture2D,
     opening_texture: ?rl.Texture2D,
     /// Seconds the title screen has been up with its music playing.
     opening_timer: f32,
@@ -266,6 +267,7 @@ pub const Game = struct {
         const bug_texture = rl.loadTexture("assets/sprites/bugs.png") catch null;
         const tile_texture = rl.loadTexture("assets/sprites/tiles.png") catch null;
         const terminal_texture = rl.loadTexture("assets/sprites/terminal.png") catch null;
+        const room_texture = rl.loadTexture("assets/sprites/room.png") catch null;
         const opening_texture = rl.loadTexture("assets/images/PM_OpeningImage.png") catch null;
 
         var game = Self{
@@ -299,6 +301,7 @@ pub const Game = struct {
             .bug_texture = bug_texture,
             .tile_texture = tile_texture,
             .terminal_texture = terminal_texture,
+            .room_texture = room_texture,
             .game_complete = false,
             .has_gamepad = false,
             .gamepad_name = null,
@@ -355,6 +358,9 @@ pub const Game = struct {
             rl.unloadTexture(tex);
         }
         if (self.terminal_texture) |tex| {
+            rl.unloadTexture(tex);
+        }
+        if (self.room_texture) |tex| {
             rl.unloadTexture(tex);
         }
     }
@@ -1088,7 +1094,7 @@ pub const Game = struct {
 
         if (self.state == .server_room) {
             if (self.server_room) |*room| {
-                room.render(self.player_texture, self.tilemap.background_time, self.has_gamepad);
+                room.render(self.player_texture, self.room_texture, self.tilemap.background_time, self.has_gamepad);
             }
             // Keep web touch buttons usable inside the room.
             touch.render(self.state);
@@ -1728,6 +1734,7 @@ fn testGame() Game {
         .bug_texture = null,
         .tile_texture = null,
         .terminal_texture = null,
+        .room_texture = null,
         .opening_texture = null,
         .opening_timer = 0,
         .story = .{},

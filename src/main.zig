@@ -217,6 +217,7 @@ test {
     _ = @import("hack.zig");
     _ = @import("player.zig");
     _ = @import("pm_sprite.zig");
+    _ = @import("room_sprite.zig");
     _ = @import("serverroom.zig");
     _ = @import("story.zig");
     _ = @import("terminal_sprite.zig");

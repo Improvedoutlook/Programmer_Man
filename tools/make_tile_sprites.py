@@ -23,7 +23,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from sprite_kit import INK, Canvas, finish
+from sprite_kit import INK, Canvas, Pixels, finish
 
 CELL_W, CELL_H, COLUMNS, ROWS = 32, 40, 8, 6
 ORIGIN, TILE = 4, 24
@@ -37,26 +37,11 @@ STEEL_TOP, STEEL_LIGHT, STEEL, STEEL_DARK = (196, 250, 255), (86, 126, 164), (50
 CYAN, CYAN_LIGHT, CYAN_DARK = (84, 220, 255), (224, 255, 255), (30, 112, 158)
 
 
-class Tile:
+class Tile(Pixels):
     """A cell to draw on, in whole pixels from the tile's top left."""
 
     def __init__(self):
-        self.image = Image.new("RGBA", (CELL_W, CELL_H), (0, 0, 0, 0))
-        self.draw = ImageDraw.Draw(self.image)
-
-    def box(self, x, y, w, h, color):
-        x, y = x + ORIGIN, y + ORIGIN
-        self.draw.rectangle((x, y, x + w - 1, y + h - 1), fill=color)
-
-    def dots(self, points, color):
-        for x, y in points:
-            self.box(x, y, 1, 1, color)
-
-    def path(self, points, color):
-        self.draw.line([(x + ORIGIN, y + ORIGIN) for x, y in points], fill=color)
-
-    def clear(self, points):
-        self.dots(points, (0, 0, 0, 0))
+        super().__init__(CELL_W, CELL_H, ORIGIN, ORIGIN)
 
     def via(self, x, y):
         self.box(x - 1, y - 1, 4, 4, GOLD)

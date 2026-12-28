@@ -219,6 +219,7 @@ test {
     _ = @import("pm_sprite.zig");
     _ = @import("serverroom.zig");
     _ = @import("story.zig");
+    _ = @import("terminal_sprite.zig");
     _ = @import("tile_sprite.zig");
     _ = @import("tilemap.zig");
     _ = @import("touch.zig");

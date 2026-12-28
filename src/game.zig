@@ -10,6 +10,7 @@ const Player = @import("player.zig").Player;
 const Tilemap = @import("tilemap.zig").Tilemap;
 const tilemap_builder = @import("tilemap.zig");
 const BugManager = @import("enemy.zig").BugManager;
+const terminal_sprite = @import("terminal_sprite.zig");
 const AiType = @import("tilemap.zig").AiType;
 const SparkManager = @import("hazards.zig").SparkManager;
 const MovingPlatformManager = @import("platform.zig").MovingPlatformManager;
@@ -225,6 +226,7 @@ pub const Game = struct {
     player_texture: ?rl.Texture2D,
     bug_texture: ?rl.Texture2D,
     tile_texture: ?rl.Texture2D,
+    terminal_texture: ?rl.Texture2D,
     opening_texture: ?rl.Texture2D,
     /// Seconds the title screen has been up with its music playing.
     opening_timer: f32,
@@ -263,6 +265,7 @@ pub const Game = struct {
         const player_texture = rl.loadTexture("assets/sprites/player.png") catch null;
         const bug_texture = rl.loadTexture("assets/sprites/bugs.png") catch null;
         const tile_texture = rl.loadTexture("assets/sprites/tiles.png") catch null;
+        const terminal_texture = rl.loadTexture("assets/sprites/terminal.png") catch null;
         const opening_texture = rl.loadTexture("assets/images/PM_OpeningImage.png") catch null;
 
         var game = Self{
@@ -295,6 +298,7 @@ pub const Game = struct {
             .player_texture = player_texture,
             .bug_texture = bug_texture,
             .tile_texture = tile_texture,
+            .terminal_texture = terminal_texture,
             .game_complete = false,
             .has_gamepad = false,
             .gamepad_name = null,
@@ -348,6 +352,9 @@ pub const Game = struct {
             rl.unloadTexture(tex);
         }
         if (self.tile_texture) |tex| {
+            rl.unloadTexture(tex);
+        }
+        if (self.terminal_texture) |tex| {
             rl.unloadTexture(tex);
         }
     }
@@ -1566,33 +1573,28 @@ pub const Game = struct {
         }
     }
 
-    fn renderTerminal(self: *Self) void {
-        if (self.terminal_pos) |term| {
-            const px = term.x * config.TILE_SIZE;
-            const py = term.y * config.TILE_SIZE;
+    /// Draw the terminal PM submits his PR at: locked, then glowing once both tasks are done.
+    fn renderTerminal(self: *const Self) void {
+        const term = self.terminal_pos orelse return;
+        const px = term.x * config.TILE_SIZE;
+        const py = term.y * config.TILE_SIZE;
+        const size = config.TILE_SIZE * 2;
+        const unlocked = self.all_bugs_defeated and self.tilemap.system_optimized;
+        const time = self.tilemap.background_time;
 
-            // Terminal body (2x2 tiles)
-            const body_color = rl.Color{ .r = 30, .g = 30, .b = 35, .a = 255 };
-            rl.drawRectangle(px, py, 32, 32, body_color);
-
-            // Screen area — lit only once both objectives are complete.
-            const terminal_active = self.all_bugs_defeated and self.tilemap.system_optimized;
-            const screen_color = if (terminal_active)
-                rl.Color{ .r = 0, .g = 200, .b = 100, .a = 255 } // Green when active
-            else
-                rl.Color{ .r = 50, .g = 50, .b = 60, .a = 255 }; // Dim when inactive
-            rl.drawRectangle(px + 3, py + 3, 26, 18, screen_color);
-
-            // Terminal text/cursor
-            if (terminal_active) {
-                rl.drawText(">", px + 5, py + 5, 12, rl.Color.black);
+        // Light spilling out, like the Server Room door's, to draw the player over.
+        if (unlocked) {
+            const pulse = 0.5 + 0.5 * @sin(time * 3.0);
+            const glow = rl.Color{ .r = 90, .g = 255, .b = 150, .a = @intFromFloat(20.0 + 16.0 * pulse) };
+            for ([_]f32{ 48, 37, 27 }) |radius| {
+                rl.drawCircle(px + size / 2, py + size / 2, radius + 3.0 * pulse, glow);
             }
+        }
 
-            // Stand/base
-            rl.drawRectangle(px + 10, py + 24, 12, 6, rl.Color{ .r = 50, .g = 50, .b = 55, .a = 255 });
-
-            // Border highlight
-            rl.drawRectangleLines(px, py, 32, 32, rl.Color{ .r = 80, .g = 80, .b = 90, .a = 255 });
+        if (self.terminal_texture) |tex| {
+            terminal_sprite.draw(tex, unlocked, time, @floatFromInt(px), @floatFromInt(py));
+        } else {
+            rl.drawRectangle(px, py, size, size, if (unlocked) config.HUD_COLOR else config.CHIP_COLOR);
         }
     }
 
@@ -1725,6 +1727,7 @@ fn testGame() Game {
         .player_texture = null,
         .bug_texture = null,
         .tile_texture = null,
+        .terminal_texture = null,
         .opening_texture = null,
         .opening_timer = 0,
         .story = .{},
@@ -2099,6 +2102,18 @@ test "the title screen gives way to the origin story and back again" {
 
     game.startGame();
     try std.testing.expectEqual(GameState.playing, game.state);
+}
+
+test "every level's terminal stands on a platform" {
+    var game = testGame();
+    for ([_]u8{ 0, 1, 2, 3, 99 }) |level| { // 99 is the hardcoded fallback
+        game.loadLevel(level);
+        const terminal = game.terminal_pos.?;
+        for ([_]i32{ 0, 1 }) |column| {
+            try std.testing.expect(game.tilemap.isSolid(terminal.x + column, terminal.y + 2));
+            try std.testing.expect(!game.tilemap.isSolid(terminal.x + column, terminal.y + 1));
+        }
+    }
 }
 
 test "the hardcoded fallback level can be finished without a disk or Server Room" {

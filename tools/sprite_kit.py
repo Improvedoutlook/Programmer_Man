@@ -84,3 +84,26 @@ def finish(canvas, palette, rim):
     out.paste(rim + (190,), mask=ImageChops.subtract(cross, solid))
     out.paste(flat, mask=solid)
     return out
+
+
+class Pixels:
+    """A transparent cell drawn on in whole pixels, measured from (left, top) within it."""
+
+    def __init__(self, width, height, left, top):
+        self.left, self.top = left, top
+        self.image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        self.draw = ImageDraw.Draw(self.image)
+
+    def box(self, x, y, w, h, color):
+        x, y = x + self.left, y + self.top
+        self.draw.rectangle((x, y, x + w - 1, y + h - 1), fill=color)
+
+    def dots(self, points, color):
+        for x, y in points:
+            self.box(x, y, 1, 1, color)
+
+    def path(self, points, color):
+        self.draw.line([(x + self.left, y + self.top) for x, y in points], fill=color)
+
+    def clear(self, points):
+        self.dots(points, (0, 0, 0, 0))

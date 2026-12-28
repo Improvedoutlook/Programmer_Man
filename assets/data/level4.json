@@ -13,7 +13,7 @@
     "width": 60,
     "height": 150,
     "spawn": { "x": 5, "y": 148 },
-    "terminal": { "x": 30, "y": 4 },
+    "terminal": { "x": 30, "y": 6 },
     "server_door": { "x": 17, "y": 64 },
     "disk": { "x": 57, "y": 147, "upgrade": "double_jump" },
     "music": "transmission",

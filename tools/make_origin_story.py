@@ -51,6 +51,7 @@ DEFS = f"""
 <linearGradient id="suit" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{SUIT_LIGHT}"/><stop offset=".45" stop-color="{SUIT}"/><stop offset="1" stop-color="{SUIT_SHADE}"/></linearGradient>
 <radialGradient id="gGreen"><stop offset="0" stop-color="#5dff9b" stop-opacity=".75"/><stop offset=".5" stop-color="#2fc77a" stop-opacity=".25"/><stop offset="1" stop-color="#2fc77a" stop-opacity="0"/></radialGradient>
 <radialGradient id="gCyan"><stop offset="0" stop-color="#a5fbff" stop-opacity=".9"/><stop offset=".45" stop-color="#36b9ec" stop-opacity=".35"/><stop offset="1" stop-color="#2a7fe0" stop-opacity="0"/></radialGradient>
+<radialGradient id="gRed"><stop offset="0" stop-color="#ff5d5d" stop-opacity=".6"/><stop offset="1" stop-color="#ff3a4a" stop-opacity="0"/></radialGradient>
 <radialGradient id="gWarm"><stop offset="0" stop-color="#ffd58a" stop-opacity=".6"/><stop offset="1" stop-color="#ffb05a" stop-opacity="0"/></radialGradient>
 <radialGradient id="vignette" cx=".5" cy=".5" r=".75"><stop offset=".55" stop-color="#05040f" stop-opacity="0"/><stop offset="1" stop-color="#05040f" stop-opacity=".7"/></radialGradient>
 """
@@ -202,6 +203,39 @@ def front_head(mood, uid, lights=""):
         o += path("M-30,-129 q-12,-3 -19,5 q10,-1 13,7Z M-4,-138 q10,-9 23,-6 q-9,3 -9,9Z M10,-137 q14,-6 25,1 q-10,1 -12,8Z",
                   HAIR, INK, 2.5)
         o += path("M-12,-103 q-4,12 -12,17 q14,-2 19,-14Z", HAIR, INK, 2)
+    return o
+
+
+def hero_head():
+    """The hero's head turned a little to our right, eyes on something low down there.
+
+    The same proportions, scale and origin as front_head.
+    """
+    face = ("M-40,-84 C-41,-60 -40,-44 -34,-28 C-27,-14 -9,1 6,1 C20,1 30,-5 34,-17 C38,-30 41,-42 41,-54 "
+            "C42,-66 43,-76 42,-86 C40,-116 -38,-116 -40,-84Z")
+    o = path(face, SKIN)
+    inside = path("M-44,-52 C-34,-24 -14,-10 8,-7 C20,-6 28,-10 36,-22 L36,8 L-44,8Z", SKIN_SHADE, extra='opacity=".4"')
+    inside += path("M-46,-86 L46,-86 L46,-94 L-46,-110Z", SKIN_SHADE, extra='opacity=".6"')
+    for i, (x, w) in enumerate(((0, 11.5), (29, 9))):
+        eye = f"M{x - w},-60 Q{x - 1},-69 {x + w},-58 Q{x + 1},-48 {x - w},-60Z"
+        inside += f'<clipPath id="heroeye{i}"><path d="{eye}"/></clipPath>'
+        px = x + w * .36
+        ball = path(eye, "#fbfaff") + oval(px, -56.6, w * .47, 5.6, "#2f9fb0") + oval(px + .5, -56.2, w * .23, 2.8, INK)
+        ball += oval(px - 1.8, -58.8, 1.5, 1.5, "#fff")
+        inside += group(ball, extra=f'clip-path="url(#heroeye{i})"')
+        inside += path(f"M{x - w - .5},-60 Q{x - 1},-69.5 {x + w + .5},-58", stroke=INK, width=3)
+    inside += path("M-15,-76 Q1,-78 12,-70", stroke=HAIR, width=5.5) + path("M22,-70 Q30,-77 39,-77", stroke=HAIR, width=5.5)
+    inside += path("M18,-54 C19,-47 25,-41 24,-37 C22,-34 15,-33 12,-36", stroke="#9b5b48", width=2.5)
+    inside += path("M4,-20 Q16,-18 28,-22", stroke="#6d3230", width=3) + path("M11,-11 q6,2.5 11,0", stroke=SKIN_SHADE, width=2)
+    o += f'<clipPath id="heroface"><path d="{face}"/></clipPath>' + group(inside, extra='clip-path="url(#heroface)"')
+    o += path(face, stroke=INK, width=3)
+    # The near ear, open at the front so it joins his cheek
+    o += path("M-37,-70 C-45,-74 -53,-67 -51,-56 C-49,-46 -44,-39 -38,-43", SKIN, INK, 2.8)
+    o += path("M-39,-62 C-45,-64 -46,-55 -42,-50", stroke="#9b5b48", width=2)
+    o += path("M-49,-65 C-56,-100 -46,-134 -10,-138 C32,-144 54,-114 44,-75 L41,-78 C41,-85 40,-91 36,-97 "
+              "C24,-90 8,-92 -5,-103 C-13,-95 -27,-92 -31,-57 L-38,-66 Q-43,-71 -49,-65Z", HAIR, INK, 3)
+    o += path("M-36,-110 C-28,-126 -8,-130 6,-128 M0,-112 C10,-104 24,-102 36,-106 M22,-126 C32,-122 38,-114 41,-104",
+              stroke=HAIR_LIGHT, width=4)
     return o
 
 
@@ -442,9 +476,9 @@ def panel1():
     o += path("M334,174 C320,164 298,172 289,190 C280,212 290,232 306,232 C322,230 334,212 334,196Z", HOODIE, INK, 3)
     o += path("M328,180 C312,184 302,200 304,224", stroke=HOODIE_SHADE, width=5)
     o += group(mug(0, 0, True), "translate(612,257) scale(-1,1)")
-    o += hand("typing", 456, 250, 0.3)
-    o += limb("M338,222 C344,254 356,273 384,268 L440,254", 28, HOODIE, HOODIE_SHADE)
-    o += cuff(451, 251, 9, -12)
+    o += hand("typing", 421, 250, 0.3)
+    o += limb("M338,222 C340,252 348,272 371,267 L405,254", 28, HOODIE, HOODIE_SHADE)
+    o += cuff(416, 251, 9, -16)
     o += glow(549, 227, 105, 95, "gGreen", .8)
     return o
 
@@ -578,8 +612,9 @@ def traces(points, color, width=4):
     return path(d, stroke=color, width=width) + oval(x, y, width * 1.6, width * 1.6, color)
 
 
-def panel5():
-    rng = random.Random(21)
+def inside_computer(chips, seed):
+    """The world inside the machine: chips like towers, on a circuit board floor."""
+    rng = random.Random(seed)
     o = ('<linearGradient id="deep" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#050a26"/><stop offset="1" stop-color="#0e5a78"/></linearGradient>'
          '<linearGradient id="chip" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#26456b"/><stop offset="1" stop-color="#131f3e"/></linearGradient>'
          '<linearGradient id="board" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0f7a66"/><stop offset="1" stop-color="#063a38"/></linearGradient>')
@@ -589,7 +624,7 @@ def panel5():
         for i in range(rng.randint(3, 8)):
             o += text(x, y + i * 16, rng.choice("01"), 15, "#3fd8d0", f'opacity="{.08 + i * .06:.2f}"')
     o += glow(400, 330, 480, 160, "gCyan", .5)
-    for x, top, w in ((108, 164, 84), (204, 214, 62), (548, 198, 66), (626, 140, 90), (-30, 82, 128), (728, 58, 130)):
+    for x, top, w in chips:
         for y in range(top + 20, 320, 20):
             o += rect(x - 9, y, w + 18, 7, "#a9b8c9", 2, f'stroke="{INK}" stroke-width="1.5"')
         o += rect(x, top, w, 340 - top, "url(#chip)", 5, f'stroke="{INK}" stroke-width="3"') + rect(x + 4, top + 4, w - 8, 5, "#5fd6e6", 2, 'opacity=".7"')
@@ -599,6 +634,11 @@ def panel5():
     o += rect(0, 328, W, 112, "url(#board)")
     grid = "".join(f"M{400 + i * 26},328 L{400 + i * 96},440" for i in range(-17, 18)) + "".join(f"M0,{y} H{W}" for y in (328, 337, 350, 369, 396, 430))
     o += path(grid, stroke="#3fd0a8", width=1.8, extra='opacity=".5"')
+    return o
+
+
+def panel5():
+    o = inside_computer(((108, 164, 84), (204, 214, 62), (548, 198, 66), (626, 140, 90), (-30, 82, 128), (728, 58, 130)), 21)
     o += traces([(0, 412), (146, 412), (190, 384), (296, 384)], "#ffc857", 5) + traces([(800, 418), (650, 418), (606, 382), (510, 382)], "#ffc857", 5)
 
     # The way out: his own office, from the wrong side of the glass
@@ -619,35 +659,38 @@ def panel5():
 
 
 def beetle(x, y, flip, size=1.0):
-    o = "".join(path(f"M{lx},4 l{-8},16 l-7,5", stroke=INK, width=6) for lx in (-16, 0, 16))
-    o += path("M34,-14 Q52,-34 62,-22 M34,-8 Q56,-14 62,-4", stroke=INK, width=4.5)
-    o += path("M-42,6 C-46,-40 22,-48 30,6Z", "#c43a3a", INK, 3) + path("M-34,-8 C-28,-28 -10,-32 2,-30", stroke="#ff8f7a", width=5)
-    o += path("M-6,-32 L-10,6", stroke=INK, width=2.5) + oval(33, -6, 14, 13, "#7c2230", f'stroke="{INK}" stroke-width="3"')
-    o += oval(37, -9, 4.5, 5, "#fff36b") + path("M29,-17 L43,-12", stroke=INK, width=3)
+    """A bug with its feet at (x, y), facing right unless flipped."""
+    o = oval(2, 0, 58, 7, "#02211f", 'opacity=".6"')
+    o += "".join(path(f"M{lx},-24 l8,12 l-3,9", stroke="#3a0f1c", width=5) for lx in (-26, -8, 12))  # far legs
+    o += "".join(path(f"M{lx},-22 l-9,14 l-7,8", stroke=INK, width=6) for lx in (-18, 0, 18))
+    o += path("M36,-42 Q52,-62 64,-50 M38,-36 Q58,-44 66,-33", stroke=INK, width=4.5)
+    o += path("M-42,-20 C-46,-66 22,-74 30,-20Z", "#c43a3a", INK, 3) + path("M-34,-34 C-28,-54 -10,-58 2,-56", stroke="#ff8f7a", width=5)
+    o += path("M-41,-22 C-20,-30 10,-30 29,-22Z", "#7c2230", extra='opacity=".7"')
+    o += path("M-6,-58 L-10,-20", stroke=INK, width=2.5)
+    o += path("M40,-22 l11,2 l-6,6 M36,-20 l7,5 l-7,4", stroke=INK, width=3.5)  # jaws
+    o += oval(33, -31, 14, 13, "#7c2230", f'stroke="{INK}" stroke-width="3"')
+    o += oval(38, -33, 11, 9, "#fff36b", 'opacity=".5" filter="url(#blur4)"')
+    o += oval(37, -33, 4.5, 5, "#fff36b") + path("M28,-42 L44,-35", stroke=INK, width=3.5)
     return group(o, f"translate({x},{y}) scale({-size if flip else size},{size})")
 
 
 def panel6():
-    o = '<radialGradient id="burst" cx=".5" cy=".45" r=".7"><stop offset="0" stop-color="#2f9fdd"/><stop offset="1" stop-color="#0b1240"/></radialGradient>'
-    o += rect(0, 0, W, H, "url(#burst)")
+    o = inside_computer(((96, 176, 76), (420, 214, 58), (504, 172, 72), (612, 120, 92), (-34, 96, 118), (730, 66, 130)), 8)
+    # His power lights the place up behind him
+    rays = ""
     for i in range(0, 32, 2):
-        a, b = math.tau * i / 32, math.tau * (i + 1) / 32
-        o += path(f"M400,200 L{400 + 700 * math.cos(a):.0f},{200 + 700 * math.sin(a):.0f} L{400 + 700 * math.cos(b):.0f},{200 + 700 * math.sin(b):.0f}Z",
-                  "#7fe4ff", extra='opacity=".13"')
-    for side in (-1, 1):
-        for i, y in enumerate((44, 96, 150, 214, 272, 326)):
-            x0, bend, dy = (0 if side < 0 else W), 110 + (i % 3) * 30, (22 if i < 3 else -22)
-            o += traces([(x0, y), (x0 - side * bend, y), (x0 - side * (bend + 22), y + dy), (x0 - side * (bend + 76), y + dy)],
-                        CYAN if i % 2 else "#3fa6d8", 4)
-    o += glow(400, 200, 330, 270, "gCyan", .95)
-    o += rect(0, 408, W, 32, "#0b5a50") + rect(0, 406, W, 5, "#4fe0b0")
-    for x in range(12, W, 44):
-        o += rect(x, 422, 24, 5, "#ffc857", 2)
-    o += oval(400, 412, 110, 10, "#02211f", 'opacity=".55"')
-    o += group(hero_body() + front_head("bold", "h"), "translate(394,120) scale(.73)")
-    for x, flip, s in ((64, False, .95), (180, False, .75), (640, True, .75), (742, True, .95)):
-        o += beetle(x, 398, flip, s)
-    return o
+        a, b = math.tau * (i + .5) / 32, math.tau * (i + 1.5) / 32
+        rays += f"M270,200 L{270 + 800 * math.cos(a):.0f},{200 + 800 * math.sin(a):.0f} L{270 + 800 * math.cos(b):.0f},{200 + 800 * math.sin(b):.0f}Z"
+    o += '<clipPath id="above"><rect width="800" height="328"/></clipPath>' + path(rays, "#7fe4ff", extra='opacity=".08" clip-path="url(#above)"')
+    o += glow(270, 215, 270, 250, "gCyan", .95)
+    o += traces([(0, 418), (70, 418), (104, 392), (166, 392)], "#ffc857", 5) + traces([(800, 354), (700, 354), (664, 372), (452, 372)], "#ffc857", 4)
+    o += glow(720, 370, 260, 110, "gRed", .55)
+    o += oval(270, 411, 112, 12, "#02211f", 'opacity=".6"')
+    o += group(hero_body() + hero_head(), "translate(270,120) scale(.73)")
+    # The swarm, far to near
+    for x, y, s in ((540, 345, .3), (624, 347, .32), (716, 349, .35), (478, 358, .42), (580, 368, .52), (764, 374, .62), (508, 404, .85), (668, 427, 1.25)):
+        o += beetle(x, y, True, s)
+    return o + rect(0, 0, W, H, "url(#vignette)")
 
 
 # --- Rendering --------------------------------------------------------------

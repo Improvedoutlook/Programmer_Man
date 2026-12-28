@@ -13,6 +13,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const config = @import("config.zig");
 const controls = @import("controls.zig");
+const pm_sprite = @import("pm_sprite.zig");
 const touch = @import("touch.zig");
 const Upgrade = @import("upgrades.zig").Upgrade;
 
@@ -25,20 +26,10 @@ const TERMINAL_ZONE_MIN_X: f32 = 560.0; // PM is "at the terminal" right of this
 const KIOSK_ZONE_MIN_X: f32 = 95.0; // PM is "at the kiosk" between these two
 const KIOSK_ZONE_MAX_X: f32 = 190.0;
 
-// PM sprite draw size (front-facing idle frame, scaled up from the sheet frame).
-const PM_H: f32 = 80.0;
-const PM_W: f32 = PM_H * 0.83; // keep the 83:100 sheet-frame aspect
-
-// Frames in the shared sprite sheet (see player.zig). Idle is row 0, column 0;
-// the walk cycle is the side-profile row 3, columns 2..5 — the same arm-swinging
-// run the player uses in the level.
-const SPRITE_FRAME_W: f32 = 166.0;
-const SPRITE_FRAME_H: f32 = 200.0;
-const SPRITE_IDLE_Y: f32 = 30.0;
-// PM strolls in here (ROOM_WALK_SPEED), so he uses the subdued walk row rather
-// than the sprint row above it. See player.zig ROW_Y.
-const SPRITE_WALK_Y: f32 = 1000.0;
-const RUN_FRAME_DURATION: f32 = 0.15; // seconds per walk frame (matches player.zig)
+// Size of PM's stand-in rectangle if his sprite sheet didn't load.
+const PM_H: f32 = 72.0;
+const PM_W: f32 = 30.0;
+const WALK_FRAME_DISTANCE: f32 = 14.0; // pixels PM covers per frame of his walk
 
 /// Terminal-green, matching the HUD / credits body text.
 const term_green = rl.Color{ .r = 0, .g = 255, .b = 128, .a = 255 };
@@ -122,8 +113,8 @@ pub const ServerRoom = struct {
     pm_x: f32, // PM's x in room space; y is fixed on the floor
     pm_vx: f32,
     facing_right: bool,
-    moving: bool, // walking this frame → play the run cycle
-    anim_frame: u8, // 0..3 walk-cycle frame
+    moving: bool, // walking this frame → play the walk cycle
+    anim_frame: u8, // walk-cycle frame, or idle tick at rest
     anim_timer: f32,
     script_state: ScriptState,
     script_timer: f32,
@@ -177,17 +168,18 @@ pub const ServerRoom = struct {
         self.pm_x = std.math.clamp(new_x, PM_MIN_X, PM_MAX_X);
         if (self.pm_x != new_x) self.pm_vx = 0; // walked into a wall
 
-        // Advance the walk cycle while moving; snap back to the idle pose at rest.
-        self.moving = input.move_x != 0 or self.pm_vx != 0;
-        if (self.moving) {
-            self.anim_timer += dt;
-            if (self.anim_timer >= RUN_FRAME_DURATION) {
-                self.anim_timer = 0;
-                self.anim_frame = (self.anim_frame + 1) % 4;
-            }
-        } else {
+        // Walk in step with the ground covered; breathe at rest.
+        const moving = input.move_x != 0 or self.pm_vx != 0;
+        if (moving != self.moving) {
+            self.moving = moving;
             self.anim_frame = 0;
             self.anim_timer = 0;
+        }
+        const count: u8 = if (moving) pm_sprite.CYCLE_FRAMES else pm_sprite.IDLE_TICKS;
+        self.anim_timer += if (moving) @abs(self.pm_vx) * dt / WALK_FRAME_DISTANCE else dt / config.PLAYER_IDLE_TICK;
+        while (self.anim_timer >= 1) {
+            self.anim_timer -= 1;
+            self.anim_frame = (self.anim_frame + 1) % count;
         }
 
         // Reveal the script one line per interval; finish once past the last.
@@ -477,31 +469,12 @@ pub const ServerRoom = struct {
     }
 
     fn renderPM(self: *const Self, player_texture: ?rl.Texture2D) void {
-        const dest = rl.Rectangle{
-            .x = self.pm_x - PM_W / 2.0,
-            .y = FLOOR_Y - PM_H,
-            .width = PM_W,
-            .height = PM_H,
-        };
-
         if (player_texture) |tex| {
-            // Walking → side-profile walk frame (row 4, cols 2..5); at rest → idle.
-            var src = if (self.moving) rl.Rectangle{
-                .x = (@as(f32, @floatFromInt(self.anim_frame)) + 2.0) * SPRITE_FRAME_W,
-                .y = SPRITE_WALK_Y,
-                .width = SPRITE_FRAME_W,
-                .height = SPRITE_FRAME_H,
-            } else rl.Rectangle{
-                .x = 0,
-                .y = SPRITE_IDLE_Y,
-                .width = SPRITE_FRAME_W,
-                .height = SPRITE_FRAME_H,
-            };
-            // Negative source width mirrors the sprite (same trick as player.zig).
-            if (!self.facing_right) src.width = -src.width;
-            rl.drawTexturePro(tex, src, dest, .{ .x = 0, .y = 0 }, 0.0, rl.Color.white);
+            const pose: pm_sprite.Pose = if (self.moving) .{ .walk = self.anim_frame } else .{ .idle = self.anim_frame };
+            // Whole pixels, so the art stays sharp.
+            pm_sprite.draw(tex, pose, .{ .x = @round(self.pm_x), .y = FLOOR_Y }, self.facing_right, 1, rl.Color.white);
         } else {
-            rl.drawRectangleRec(dest, config.PLAYER_COLOR);
+            rl.drawRectangleRec(.{ .x = self.pm_x - PM_W / 2.0, .y = FLOOR_Y - PM_H, .width = PM_W, .height = PM_H }, config.PLAYER_COLOR);
         }
     }
 

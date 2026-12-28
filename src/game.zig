@@ -65,15 +65,15 @@ pub const Camera = struct {
                 .offset = .{ .x = @as(f32, @floatFromInt(config.GAME_WIDTH)) / 2.0, .y = @as(f32, @floatFromInt(config.GAME_HEIGHT)) / 2.0 },
                 .target = .{ .x = @as(f32, @floatFromInt(config.GAME_WIDTH)) / 2.0, .y = @as(f32, @floatFromInt(config.GAME_HEIGHT)) / 2.0 },
                 .rotation = 0,
-                .zoom = 1.0,
+                .zoom = config.CAMERA_ZOOM,
             },
         };
     }
 
     /// Follow the player, clamping so the camera never shows beyond the world bounds.
     pub fn follow(self: *Camera, player_x: f32, player_y: f32, level_pixel_w: f32, level_pixel_h: f32) void {
-        const half_w = @as(f32, @floatFromInt(config.GAME_WIDTH)) / 2.0;
-        const half_h = @as(f32, @floatFromInt(config.GAME_HEIGHT)) / 2.0;
+        const half_w = config.VIEW_WIDTH / 2.0;
+        const half_h = config.VIEW_HEIGHT / 2.0;
 
         // Target = player position, clamped so edges never exceed world bounds
         var tx = player_x;
@@ -88,21 +88,21 @@ pub const Camera = struct {
         if (ty > level_pixel_h - half_h) ty = level_pixel_h - half_h;
 
         // If level is smaller than the viewport, centre it
-        if (level_pixel_w <= @as(f32, @floatFromInt(config.GAME_WIDTH))) {
+        if (level_pixel_w <= config.VIEW_WIDTH) {
             tx = level_pixel_w / 2.0;
         }
-        if (level_pixel_h <= @as(f32, @floatFromInt(config.GAME_HEIGHT))) {
+        if (level_pixel_h <= config.VIEW_HEIGHT) {
             ty = level_pixel_h / 2.0;
         }
 
-        self.rl_camera.target = .{ .x = tx, .y = ty };
+        self.rl_camera.target = .{ .x = config.snapToPixel(tx), .y = config.snapToPixel(ty) };
     }
 
     /// Return the top-left corner of the visible area in world coordinates.
     pub fn getWorldOffset(self: *const Camera) struct { x: f32, y: f32 } {
         return .{
-            .x = self.rl_camera.target.x - self.rl_camera.offset.x,
-            .y = self.rl_camera.target.y - self.rl_camera.offset.y,
+            .x = self.rl_camera.target.x - self.rl_camera.offset.x / self.rl_camera.zoom,
+            .y = self.rl_camera.target.y - self.rl_camera.offset.y / self.rl_camera.zoom,
         };
     }
 };
@@ -223,6 +223,7 @@ pub const Game = struct {
     /// The level world freezes (its updatePlaying stops running) while set.
     server_room: ?serverroom.ServerRoom,
     player_texture: ?rl.Texture2D,
+    bug_texture: ?rl.Texture2D,
     opening_texture: ?rl.Texture2D,
     /// Seconds the title screen has been up with its music playing.
     opening_timer: f32,
@@ -259,6 +260,7 @@ pub const Game = struct {
         const origin_music_player: ?audio.OriginMusic = audio.OriginMusic.init() catch null;
 
         const player_texture = rl.loadTexture("assets/sprites/player.png") catch null;
+        const bug_texture = rl.loadTexture("assets/sprites/bugs.png") catch null;
         const opening_texture = rl.loadTexture("assets/images/PM_OpeningImage.png") catch null;
 
         var game = Self{
@@ -289,6 +291,7 @@ pub const Game = struct {
             .toast_timer = 0,
             .server_room = null,
             .player_texture = player_texture,
+            .bug_texture = bug_texture,
             .game_complete = false,
             .has_gamepad = false,
             .gamepad_name = null,
@@ -336,6 +339,9 @@ pub const Game = struct {
         audio.unloadSfx();
 
         if (self.player_texture) |tex| {
+            rl.unloadTexture(tex);
+        }
+        if (self.bug_texture) |tex| {
             rl.unloadTexture(tex);
         }
     }
@@ -679,11 +685,15 @@ pub const Game = struct {
     /// Where the current hack target is on screen, or null outside of play.
     fn hackTargetOnScreen(self: *const Self) ?rl.Rectangle {
         if (self.state != .playing) return null;
-        var rect = self.hacks.targetRect() orelse return null;
+        const rect = self.hacks.targetRect() orelse return null;
         const view = self.camera.getWorldOffset();
-        rect.x -= view.x;
-        rect.y -= view.y;
-        return rect;
+        const zoom = config.CAMERA_ZOOM;
+        return .{
+            .x = (rect.x - view.x) * zoom,
+            .y = (rect.y - view.y) * zoom,
+            .width = rect.width * zoom,
+            .height = rect.height * zoom,
+        };
     }
 
     fn updateServerRoom(self: *Self, dt: f32, input: controls.FrameInput) void {
@@ -897,7 +907,7 @@ pub const Game = struct {
             pressed,
             self.player.upgrades.has(.hack),
             .{ .x = self.player.x, .y = self.player.y - config.PLAYER_HEIGHT / 2.0 },
-            .{ .x = view.x, .y = view.y, .width = config.GAME_WIDTH, .height = config.GAME_HEIGHT },
+            .{ .x = view.x, .y = view.y, .width = config.VIEW_WIDTH, .height = config.VIEW_HEIGHT },
             &self.bugs,
         );
         if (result.launched == 0) return;
@@ -1135,7 +1145,7 @@ pub const Game = struct {
             self.sparks.render();
 
             // Render enemies
-            self.bugs.render();
+            self.bugs.render(self.bug_texture);
 
             // Render player
             // Render player
@@ -1706,6 +1716,7 @@ fn testGame() Game {
         .toast_timer = 0,
         .server_room = null,
         .player_texture = null,
+        .bug_texture = null,
         .opening_texture = null,
         .opening_timer = 0,
         .story = .{},
@@ -2166,9 +2177,10 @@ test "the touch target follows a camera that scrolls both ways, only during play
     const world = game.hacks.targetRect().?;
     const screen = game.hackTargetOnScreen().?;
     try std.testing.expectEqual(@as(f32, 74 * config.TILE_SIZE), world.y);
-    // This far from the level's edges, PM's middle is at the center of the screen.
-    try std.testing.expectApproxEqAbs(400 + (world.x - game.player.x), screen.x, 0.01);
-    try std.testing.expectApproxEqAbs(300 + (world.y - (game.player.y - config.PLAYER_HEIGHT / 2.0)), screen.y, 0.01);
+    // This far from the level's edges, PM's middle is at the center of the screen,
+    // give or take the half pixel the camera snaps by.
+    try std.testing.expectApproxEqAbs(400 + (world.x - game.player.x) * config.CAMERA_ZOOM, screen.x, 0.51);
+    try std.testing.expectApproxEqAbs(300 + (world.y - (game.player.y - config.PLAYER_HEIGHT / 2.0)) * config.CAMERA_ZOOM, screen.y, 0.51);
 
     for ([_]GameState{ .paused, .server_room, .victory, .game_over }) |state| {
         game.state = state;

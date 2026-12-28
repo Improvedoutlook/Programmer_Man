@@ -210,11 +210,13 @@ test "calculateScale preserves aspect ratio" {
 // Zig only runs tests from files the test root references, so every module that
 // contains tests has to be listed here or `zig build test` silently skips them.
 test {
+    _ = @import("bug_sprite.zig");
     _ = @import("controls.zig");
     _ = @import("enemy.zig");
     _ = @import("game.zig");
     _ = @import("hack.zig");
     _ = @import("player.zig");
+    _ = @import("pm_sprite.zig");
     _ = @import("serverroom.zig");
     _ = @import("story.zig");
     _ = @import("tilemap.zig");

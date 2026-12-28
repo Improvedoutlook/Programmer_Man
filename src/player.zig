@@ -5,46 +5,13 @@ const rl = @import("raylib");
 const config = @import("config.zig");
 const audio = @import("audio.zig");
 const controls = @import("controls.zig");
+const pm_sprite = @import("pm_sprite.zig");
 const Tilemap = @import("tilemap.zig").Tilemap;
 const Upgrade = @import("upgrades.zig").Upgrade;
 const UpgradeSet = @import("upgrades.zig").UpgradeSet;
 
-const FRAME_W: f32 = 166.0; // 1000px sheet / 6 columns
-const FRAME_H: f32 = 200.0; // content height per frame row
-
-// Per-row Y origins in the sprite sheet.
-// The sheet has text labels ("FACING RIGHT/LEFT") between rows 0 and 1,
-// so we use explicit offsets to skip that band cleanly. Row 4 is the walk
-// cycle: the same four side-profile poses as row 3 with the arm swing and
-// stride pulled in, generated from row 3 by tools/make_walk_row.py.
-const ROW_Y = [5]f32{ 30.0, 286.0, 520.0, 766.0, 1000.0 };
-const ROW_RUN: u8 = 3;
-const ROW_WALK: u8 = 4;
-
-/// `running` picks between the two side-profile rows: the full sprint poses and
-/// the subdued walk poses. Both rows lay their cycle out in columns 2..5, so the
-/// column maths is shared.
-fn getSpriteRect(state: PlayerState, anim_frame: u8, running: bool) rl.Rectangle {
-    const col: f32 = @floatFromInt(switch (state) {
-        .walking, .running => anim_frame + 2,
-        .jumping, .falling, .stomping => 4, // column 4 = mid-stride airborne pose
-        else => anim_frame,
-    });
-    const row: u8 = switch (state) {
-        .idle, .dead => 0,
-        .walking => ROW_WALK,
-        .running => ROW_RUN,
-        // Airborne keeps whichever pose the takeoff was made in, so a standing
-        // hop doesn't suddenly throw a sprinter's arm out.
-        .jumping, .falling, .stomping => if (running) ROW_RUN else ROW_WALK,
-    };
-    return rl.Rectangle{
-        .x = col * FRAME_W,
-        .y = ROW_Y[row],
-        .width = FRAME_W,
-        .height = FRAME_H,
-    };
-}
+/// Slower than this up or down, PM is at the top of his jump.
+const APEX_SPEED: f32 = 130.0;
 
 const HealthLine = struct { text: [:0]const u8, color: rl.Color };
 
@@ -413,31 +380,42 @@ pub const Player = struct {
     }
 
     fn updateAnimation(self: *Self, dt: f32) void {
-        self.anim_timer += dt;
-
-        const frame_duration: f32 = switch (self.state) {
-            .walking => config.PLAYER_WALK_FRAME_TIME,
-            .running => config.PLAYER_RUN_FRAME_TIME,
-            else => 0.2,
+        // anim_timer is the fraction of the current frame that has gone by.
+        const count: u8, const advance: f32 = switch (self.state) {
+            .walking => .{ pm_sprite.CYCLE_FRAMES, @abs(self.vx) * dt / config.PLAYER_WALK_FRAME_DISTANCE },
+            .running => .{ pm_sprite.CYCLE_FRAMES, @abs(self.vx) * dt / config.PLAYER_RUN_FRAME_DISTANCE },
+            .idle => .{ pm_sprite.IDLE_TICKS, dt / config.PLAYER_IDLE_TICK },
+            else => return, // one still pose; the stride picks up where it left off on landing
         };
-
-        // How many frames does this animation have?
-        const frame_count: u32 = switch (self.state) {
-            // side-profile frames (cols 2-5, remapped in getSpriteRect)
-            .walking, .running => 4,
-            else => 1, // idle/jump/fall: single static frame
-        };
-
-        // Clamp frame index after a state change (e.g. running→idle)
-        if (self.anim_frame >= frame_count) {
+        // Standing still has more frames than a stride, and a jump can come between them.
+        if (self.anim_frame >= count) {
             self.anim_frame = 0;
             self.anim_timer = 0;
         }
-
-        if (self.anim_timer >= frame_duration) {
-            self.anim_timer = 0;
-            self.anim_frame = @intCast((@as(u32, self.anim_frame) + 1) % frame_count);
+        self.anim_timer += advance;
+        while (self.anim_timer >= 1) {
+            self.anim_timer -= 1;
+            self.anim_frame = (self.anim_frame + 1) % count;
         }
+    }
+
+    fn spritePose(self: *const Self) pm_sprite.Pose {
+        return switch (self.state) {
+            .idle => .{ .idle = self.anim_frame },
+            .dead => .{ .idle = 0 },
+            .walking, .running => if (self.skidding)
+                .skid
+            else if (self.state == .running)
+                .{ .run = self.anim_frame }
+            else
+                .{ .walk = self.anim_frame },
+            .jumping, .falling, .stomping => if (self.vy < -APEX_SPEED)
+                .rise
+            else if (self.vy < APEX_SPEED)
+                .apex
+            else
+                .fall,
+        };
     }
 
     pub fn bounce(self: *Self) void {
@@ -532,22 +510,10 @@ pub const Player = struct {
             if (blink == 0) tint.a = config.INVINCIBLE_BLINK_ALPHA;
         }
 
-        const rect = self.getRect();
-        var src = getSpriteRect(self.state, self.anim_frame, self.running);
-
-        // Negative width flips the sprite horizontally — standard Raylib technique
-        if (!self.facing_right) {
-            src.width = -src.width;
-        }
-
-        rl.drawTexturePro(
-            texture,
-            src, // which part of the sheet to draw
-            rect, // where on screen to draw it
-            .{ .x = 0, .y = 0 }, // origin point (top-left, no rotation)
-            0.0, // rotation
-            tint,
-        );
+        // One sheet pixel to one screen pixel.
+        const scale = 1.0 / config.CAMERA_ZOOM;
+        const feet = rl.Vector2{ .x = config.snapToPixel(self.x), .y = config.snapToPixel(self.y) };
+        pm_sprite.draw(texture, self.spritePose(), feet, self.facing_right, scale, tint);
     }
 
     /// A puff of pixels spreading out and down from where PM jumped in mid-air.
@@ -932,4 +898,23 @@ test "a hit knocks PM away from its source, but a lost life doesn't" {
     try std.testing.expectEqual(config.INITIAL_LIVES - 1, player.lives);
     try std.testing.expectEqual(@as(f32, 0), player.vx);
     try std.testing.expectEqual(@as(f32, 0), player.vy);
+}
+
+test "landing in a walk after jumping from a standstill shows a frame that exists" {
+    var player = Player.init();
+    player.on_ground = true;
+    player.state = .idle;
+    player.anim_frame = pm_sprite.IDLE_TICKS - 1;
+
+    player.state = .jumping; // as update() does on takeoff
+    player.on_ground = false;
+    player.vy = -400;
+    player.updatePose(0.01);
+    try std.testing.expect(player.spritePose() == .rise);
+
+    player.on_ground = true;
+    player.vy = 0;
+    player.vx = config.PLAYER_WALK_SPEED;
+    player.updatePose(0.01);
+    try std.testing.expect(player.spritePose().walk < pm_sprite.CYCLE_FRAMES);
 }

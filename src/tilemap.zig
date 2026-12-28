@@ -125,8 +125,8 @@ pub const Tilemap = struct {
     /// `cam_x` / `cam_y` are the top-left world-pixel coordinates of the viewport.
     pub fn render(self: *const Self, cam_x: f32, cam_y: f32) void {
         const ts: f32 = @floatFromInt(config.TILE_SIZE);
-        const vw: f32 = @floatFromInt(config.GAME_WIDTH);
-        const vh: f32 = @floatFromInt(config.GAME_HEIGHT);
+        const vw = config.VIEW_WIDTH;
+        const vh = config.VIEW_HEIGHT;
 
         // Visible tile range with 1-tile padding for partially visible edges
         const col0 = @max(@as(i32, 0), @as(i32, @intFromFloat(@floor(cam_x / ts))) - 1);

@@ -15,6 +15,9 @@ const AiType = @import("tilemap.zig").AiType;
 const BugKind = @import("tilemap.zig").BugKind;
 const Player = @import("player.zig").Player;
 const audio = @import("audio.zig");
+const bug_sprite = @import("bug_sprite.zig");
+
+const DYING_TIME: f32 = 0.3; // seconds a squashed enemy stays on screen
 
 pub const BugState = enum {
     walking,
@@ -307,7 +310,7 @@ pub const Bug = struct {
 
     fn updateDying(self: *Self, dt: f32) void {
         self.death_timer += dt;
-        if (self.death_timer >= 0.3) {
+        if (self.death_timer >= DYING_TIME) {
             self.state = .dead;
             self.active = false;
         }
@@ -442,17 +445,20 @@ pub const Bug = struct {
     }
 
     fn updateAnimation(self: *Self, dt: f32) void {
-        self.anim_timer += dt;
-        const frame_duration: f32 = switch (self.state) {
-            // Legs scrabble faster during a dash and while flipped over.
-            .walking => if (self.charge_phase == .charging) 0.06 else 0.15,
-            .stunned => 0.08,
-            .dying, .launched, .dead => 0.05,
+        // anim_timer is the fraction of the current tick that has gone by. Walking legs
+        // keep step with the ground covered; the rest runs on the clock.
+        self.anim_timer += switch (self.state) {
+            .walking => if (self.charge_phase == .telegraph)
+                dt / 0.05
+            else if (self.charge_phase == .charging)
+                @abs(self.vx) * dt / config.BUG_CHARGE_FRAME_DISTANCE
+            else
+                @abs(self.vx) * dt / config.BUG_WALK_FRAME_DISTANCE,
+            else => dt / 0.08,
         };
-
-        if (self.anim_timer >= frame_duration) {
-            self.anim_timer = 0;
-            self.anim_frame = (self.anim_frame + 1) % 2;
+        while (self.anim_timer >= 1) {
+            self.anim_timer -= 1;
+            self.anim_frame = (self.anim_frame + 1) % bug_sprite.TICKS;
         }
     }
 
@@ -510,26 +516,69 @@ pub const Bug = struct {
         };
     }
 
-    pub fn render(self: *const Self) void {
-        if (!self.active) return;
-        if (self.state == .launched) return self.renderLaunched();
+    fn spritePose(self: *const Self) bug_sprite.Pose {
+        const tick = self.anim_frame;
+        const cracked = self.armor_cracked;
+        return switch (self.kind) {
+            .bug => switch (self.state) {
+                .dying, .dead => .bug_squashed,
+                .launched => .bug_airborne,
+                .walking, .stunned => if (self.on_ground) .{ .bug_walk = tick } else .bug_airborne,
+            },
+            .beetle => switch (self.state) {
+                .dying, .dead => .beetle_squashed,
+                .stunned => .{ .beetle_flipped = .{ .tick = tick, .flash = self.hit_flash_timer > 0 } },
+                .launched => .{ .beetle_airborne = .{ .cracked = cracked } },
+                .walking => switch (self.charge_phase) {
+                    .telegraph => .{ .beetle_rearing = .{ .cracked = cracked } },
+                    .charging => .{ .beetle_charge = .{ .tick = tick, .cracked = cracked } },
+                    .idle, .cooldown => if (self.on_ground)
+                        .{ .beetle_walk = .{ .tick = tick, .cracked = cracked } }
+                    else
+                        .{ .beetle_airborne = .{ .cracked = cracked } },
+                },
+            },
+        };
+    }
 
-        switch (self.kind) {
-            .bug => self.renderBug(),
-            .beetle => self.renderBeetle(),
+    /// Without a texture (it failed to load), enemies are plain boxes.
+    pub fn render(self: *const Self, texture: ?rl.Texture2D) void {
+        if (!self.active) return;
+        const tex = texture orelse {
+            rl.drawRectangleRec(self.getRect(), if (self.kind == .bug) config.BUG_COLOR else config.BEETLE_COLOR);
+            return;
+        };
+        if (self.state == .launched) return self.renderLaunched(tex);
+        if (self.charge_phase == .charging) self.renderSpeedStreaks();
+
+        var feet = rl.Vector2{ .x = self.x, .y = self.y };
+        // A rearing charger shudders in place, to warn that a dash is coming.
+        if (self.charge_phase == .telegraph and self.anim_frame % 2 == 1) feet.x += 1;
+
+        var tint = rl.Color.white;
+        if (self.state == .dying) { // fade out over the second half
+            const left = std.math.clamp(2.0 * (1.0 - self.death_timer / DYING_TIME), 0.0, 1.0);
+            tint.a = @intFromFloat(255.0 * left);
+        }
+        bug_sprite.draw(tex, self.spritePose(), feet, self.facing_right, tint);
+    }
+
+    /// Streaks trailing a dashing beetle.
+    fn renderSpeedStreaks(self: *const Self) void {
+        const back: f32 = if (self.facing_right) -1 else 1;
+        for (0..3) |i| {
+            const n: f32 = @floatFromInt(i);
+            const near = self.x + back * (18.0 + 3.0 * n);
+            const y = self.y - self.height() + 3.0 + n * 5.0;
+            rl.drawLineEx(.{ .x = near, .y = y }, .{ .x = near + back * 9.0, .y = y }, 1.4, rl.Color{ .r = 200, .g = 255, .b = 190, .a = 150 });
         }
     }
 
-    /// A tumbling, shrinking ball in the species color, trailing sparks.
-    fn renderLaunched(self: *const Self) void {
+    /// Tumbling and shrinking into the distance, trailing sparks.
+    fn renderLaunched(self: *const Self, texture: rl.Texture2D) void {
         const progress = @min(self.death_timer / config.HACK_LAUNCH_TIME, 1.0);
-        const radius = self.width() / 2 * (1.0 - 0.7 * progress);
         const cx = self.x;
         const cy = self.y - self.height() / 2;
-        const color = switch (self.kind) {
-            .bug => config.BUG_COLOR,
-            .beetle => if (self.armor_cracked) config.BEETLE_CRACKED_COLOR else config.BEETLE_SHELL_COLOR,
-        };
 
         // Sparks strung out along the path it has already flown, fading with distance.
         var i: i32 = 1;
@@ -547,228 +596,8 @@ pub const Bug = struct {
             }, rl.Color{ .r = 255, .g = 225, .b = 120, .a = @intFromFloat(255.0 - n * 35.0) });
         }
 
-        rl.drawCircleV(.{ .x = cx, .y = cy }, radius, color);
-
-        // A belly stripe and an eye going round are what make the spin visible.
-        const spin = self.death_timer * @as(f32, if (self.vx < 0) -22.0 else 22.0);
-        const dx = @cos(spin) * radius;
-        const dy = @sin(spin) * radius;
-        rl.drawLineEx(.{ .x = cx - dx, .y = cy - dy }, .{ .x = cx + dx, .y = cy + dy }, 2, rl.Color{ .r = 40, .g = 30, .b = 30, .a = 255 });
-        rl.drawCircleV(.{ .x = cx - dy * 0.5, .y = cy + dx * 0.5 }, radius * 0.3, rl.Color.white);
-    }
-
-    fn renderBug(self: *const Self) void {
-        const rect = self.getRect();
-
-        // Color varies based on state
-        const color: rl.Color = switch (self.state) {
-            .walking, .stunned, .launched => config.BUG_COLOR,
-            .dying => rl.Color{ .r = 255, .g = 200, .b = 200, .a = 255 },
-            .dead => rl.Color{ .r = 100, .g = 100, .b = 100, .a = 255 },
-        };
-
-        // Draw bug body
-        if (self.state == .dying) {
-            // Squashed appearance
-            rl.drawRectangle(
-                @intFromFloat(rect.x - 2),
-                @intFromFloat(rect.y + rect.height - 6),
-                @intFromFloat(rect.width + 4),
-                6,
-                color,
-            );
-        } else {
-            // Normal bug body (oval-ish)
-            rl.drawEllipse(
-                @intFromFloat(self.x),
-                @intFromFloat(self.y - config.BUG_HEIGHT / 2),
-                config.BUG_WIDTH / 2,
-                config.BUG_HEIGHT / 2 - 2,
-                color,
-            );
-
-            // Legs (animated)
-            const leg_offset: i32 = if (self.anim_frame == 0) 0 else 2;
-            const base_x: i32 = @intFromFloat(rect.x);
-            const base_y: i32 = @intFromFloat(rect.y + rect.height - 4);
-
-            // Left legs
-            rl.drawLine(base_x + 2, base_y - leg_offset, base_x, base_y + 2, color);
-            rl.drawLine(base_x + 5, base_y + leg_offset, base_x + 3, base_y + 2, color);
-
-            // Right legs
-            rl.drawLine(base_x + 11, base_y - leg_offset, base_x + 13, base_y + 2, color);
-            rl.drawLine(base_x + 14, base_y + leg_offset, base_x + 16, base_y + 2, color);
-
-            // Eyes
-            const eye_y: i32 = @intFromFloat(rect.y + 4);
-            const eye_x1: i32 = @intFromFloat(rect.x + 4);
-            const eye_x2: i32 = @intFromFloat(rect.x + 10);
-            rl.drawCircle(eye_x1, eye_y, 2, rl.Color.white);
-            rl.drawCircle(eye_x2, eye_y, 2, rl.Color.white);
-
-            // Antennae
-            const ant_base_y: i32 = @intFromFloat(rect.y);
-            const ant_x1: i32 = @intFromFloat(rect.x + 4);
-            const ant_x2: i32 = @intFromFloat(rect.x + 12);
-            rl.drawLine(ant_x1, ant_base_y, ant_x1 - 2, ant_base_y - 4, color);
-            rl.drawLine(ant_x2, ant_base_y, ant_x2 + 2, ant_base_y - 4, color);
-        }
-    }
-
-    /// The green beetle: a domed carapace with a rhino horn, split elytra, and
-    /// damage state written straight onto the shell so the player can always
-    /// tell at a glance how many stomps are left.
-    fn renderBeetle(self: *const Self) void {
-        const rect = self.getRect();
-
-        if (self.state == .dying) {
-            // Squashed shell — flatter and wider than a red bug's.
-            const squash = rl.Color{ .r = 170, .g = 230, .b = 150, .a = 255 };
-            rl.drawRectangle(
-                @intFromFloat(rect.x - 3),
-                @intFromFloat(rect.y + rect.height - 7),
-                @intFromFloat(rect.width + 6),
-                7,
-                squash,
-            );
-            return;
-        }
-
-        // A rearing charger shudders in place; the shake is the tell that a dash
-        // is coming, so it has to be visible without being subtle-only.
-        const shake: f32 = if (self.charge_phase == .telegraph and self.anim_frame == 1) 1.0 else 0.0;
-        const cx: f32 = self.x + shake;
-        const cy: f32 = self.y - self.height() / 2;
-
-        var body = if (self.armor_cracked) config.BEETLE_CRACKED_COLOR else config.BEETLE_COLOR;
-        var shell = if (self.armor_cracked) config.BEETLE_CRACKED_COLOR else config.BEETLE_SHELL_COLOR;
-        if (self.hit_flash_timer > 0) {
-            body = rl.Color.white;
-            shell = rl.Color.white;
-        }
-
-        const dir: f32 = if (self.facing_right) 1.0 else -1.0;
-
-        // Speed streaks trailing a dashing beetle.
-        if (self.charge_phase == .charging) {
-            const trail = rl.Color{ .r = 200, .g = 255, .b = 190, .a = 140 };
-            var i: i32 = 0;
-            while (i < 3) : (i += 1) {
-                const off: f32 = @floatFromInt(6 + i * 5);
-                const ty: i32 = @intFromFloat(cy - 4 + @as(f32, @floatFromInt(i * 5)));
-                rl.drawLine(
-                    @intFromFloat(cx - dir * off),
-                    ty,
-                    @intFromFloat(cx - dir * (off + 6)),
-                    ty,
-                    trail,
-                );
-            }
-        }
-
-        if (self.state == .stunned) {
-            // Flipped onto its back: flattened dome, pale underside, legs waving
-            // in the air. Reads instantly as "wait, it isn't dead yet".
-            const belly = rl.Color{ .r = 190, .g = 220, .b = 150, .a = 255 };
-            rl.drawEllipse(
-                @intFromFloat(self.x),
-                @intFromFloat(self.y - 4),
-                self.width() / 2,
-                4,
-                body,
-            );
-            rl.drawEllipse(
-                @intFromFloat(self.x),
-                @intFromFloat(self.y - 5),
-                self.width() / 2 - 4,
-                3,
-                belly,
-            );
-            const wave: i32 = if (self.anim_frame == 0) -3 else -6;
-            const lx: i32 = @intFromFloat(rect.x + 3);
-            const rx: i32 = @intFromFloat(rect.x + rect.width - 3);
-            const ly: i32 = @intFromFloat(self.y - 8);
-            rl.drawLine(lx, ly, lx - 3, ly + wave, body);
-            rl.drawLine(lx + 4, ly, lx + 2, ly + wave - 2, body);
-            rl.drawLine(rx, ly, rx + 3, ly + wave, body);
-            rl.drawLine(rx - 4, ly, rx - 2, ly + wave - 2, body);
-            return;
-        }
-
-        // Legs (animated) — drawn behind the shell.
-        const leg_offset: i32 = if (self.anim_frame == 0) 0 else 2;
-        const base_x: i32 = @intFromFloat(rect.x + shake);
-        const base_y: i32 = @intFromFloat(rect.y + rect.height - 4);
-        const w: i32 = @intFromFloat(rect.width);
-        rl.drawLine(base_x + 3, base_y - leg_offset, base_x, base_y + 3, body);
-        rl.drawLine(base_x + 7, base_y + leg_offset, base_x + 4, base_y + 3, body);
-        rl.drawLine(base_x + w - 3, base_y - leg_offset, base_x + w, base_y + 3, body);
-        rl.drawLine(base_x + w - 7, base_y + leg_offset, base_x + w - 4, base_y + 3, body);
-
-        // Carapace: a dark dome with a brighter elytra plate on top.
-        rl.drawEllipse(
-            @intFromFloat(cx),
-            @intFromFloat(cy + 1),
-            self.width() / 2,
-            self.height() / 2 - 1,
-            body,
-        );
-        rl.drawEllipse(
-            @intFromFloat(cx),
-            @intFromFloat(cy),
-            self.width() / 2 - 2,
-            self.height() / 2 - 4,
-            shell,
-        );
-
-        // Elytra split down the middle of the back.
-        rl.drawLine(
-            @intFromFloat(cx),
-            @intFromFloat(cy - self.height() / 2 + 4),
-            @intFromFloat(cx),
-            @intFromFloat(cy + self.height() / 2 - 2),
-            body,
-        );
-
-        // Cracks appear once the armor is broken — the "one stomp left" tell.
-        if (self.armor_cracked) {
-            const crack = rl.Color{ .r = 40, .g = 60, .b = 30, .a = 255 };
-            const jx: i32 = @intFromFloat(cx);
-            const jy: i32 = @intFromFloat(cy);
-            rl.drawLine(jx - 6, jy - 4, jx - 2, jy, crack);
-            rl.drawLine(jx - 2, jy, jx - 5, jy + 3, crack);
-            rl.drawLine(jx + 2, jy - 5, jx + 5, jy - 1, crack);
-            rl.drawLine(jx + 5, jy - 1, jx + 3, jy + 4, crack);
-        }
-
-        // Rhino horn, sweeping forward from the head.
-        const head_x: f32 = cx + dir * (self.width() / 2 - 3);
-        const horn_tip_x: f32 = cx + dir * (self.width() / 2 + 5);
-        const horn_y: f32 = cy - self.height() / 2 + 3;
-        rl.drawLine(
-            @intFromFloat(head_x),
-            @intFromFloat(horn_y + 3),
-            @intFromFloat(horn_tip_x),
-            @intFromFloat(horn_y - 3),
-            shell,
-        );
-        rl.drawLine(
-            @intFromFloat(head_x),
-            @intFromFloat(horn_y + 4),
-            @intFromFloat(horn_tip_x),
-            @intFromFloat(horn_y - 2),
-            body,
-        );
-
-        // Eyes — red while it is winding up to charge, so the tell is unmissable.
-        const eye_color = if (self.charge_phase == .telegraph or self.charge_phase == .charging)
-            rl.Color{ .r = 255, .g = 70, .b = 70, .a = 255 }
-        else
-            rl.Color.white;
-        const eye_y: i32 = @intFromFloat(cy - 3);
-        rl.drawCircle(@intFromFloat(cx + dir * 3), eye_y, 2, eye_color);
-        rl.drawCircle(@intFromFloat(cx + dir * 7), eye_y, 2, eye_color);
+        const spin = std.math.radiansToDegrees(self.death_timer * @as(f32, if (self.vx < 0) -22.0 else 22.0));
+        bug_sprite.drawTumbling(texture, self.spritePose(), .{ .x = cx, .y = cy }, self.height(), spin, 1.0 - 0.7 * progress);
     }
 };
 
@@ -882,9 +711,9 @@ pub const BugManager = struct {
         return power_stomped;
     }
 
-    pub fn render(self: *const Self) void {
+    pub fn render(self: *const Self, texture: ?rl.Texture2D) void {
         for (0..self.count) |i| {
-            self.bugs[i].render();
+            self.bugs[i].render(texture);
         }
     }
 
@@ -997,4 +826,20 @@ test "being knocked back never stomps the enemy that did it" {
             try std.testing.expectEqual(config.BASE_HEALTH - 1, player.health);
         }
     }
+}
+
+test "each beetle warning has its own look" {
+    var beetle = Bug.init(10, 20, true, config.BEETLE_WALK_SPEED, .charger, .beetle);
+    try std.testing.expect(!beetle.spritePose().beetle_walk.cracked);
+    beetle.charge_phase = .telegraph;
+    try std.testing.expect(beetle.spritePose() == .beetle_rearing);
+    beetle.charge_phase = .charging;
+    try std.testing.expect(beetle.spritePose() == .beetle_charge);
+
+    _ = beetle.stomp(false);
+    try std.testing.expect(beetle.spritePose().beetle_flipped.flash);
+    beetle.state = .walking;
+    try std.testing.expect(beetle.spritePose().beetle_walk.cracked);
+    _ = beetle.stomp(false);
+    try std.testing.expect(beetle.spritePose() == .beetle_squashed);
 }

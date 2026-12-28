@@ -36,12 +36,27 @@ pub const WINDOW_RESIZABLE: bool = true;
 pub const SCREEN_WIDTH: i32 = GAME_WIDTH;
 pub const SCREEN_HEIGHT: i32 = GAME_HEIGHT;
 
+// How much the level is magnified on screen. PM and the platforms are tiny on a phone at
+// 1.0. Text, menus and touch buttons are not affected. Keep it a multiple of 0.5, or the
+// 16px tiles stop landing on whole pixels.
+pub const CAMERA_ZOOM: f32 = 1.5;
+// The part of the level that fits on screen, in world pixels.
+pub const VIEW_WIDTH: f32 = @as(f32, GAME_WIDTH) / CAMERA_ZOOM;
+pub const VIEW_HEIGHT: f32 = @as(f32, GAME_HEIGHT) / CAMERA_ZOOM;
+
+/// Move a world coordinate to the nearest whole screen pixel. The camera and PM both do
+/// this when drawn, or his outline breaks up as he moves between pixels.
+pub fn snapToPixel(world: f32) f32 {
+    return @round(world * CAMERA_ZOOM) / CAMERA_ZOOM;
+}
+
 // Tile dimensions
 pub const TILE_SIZE: i32 = 16;
-pub const TILES_X: i32 = GAME_WIDTH / TILE_SIZE; // 50 tiles (visible on screen)
-pub const TILES_Y: i32 = GAME_HEIGHT / TILE_SIZE; // 37 tiles (visible on screen)
+pub const TILES_X: i32 = GAME_WIDTH / TILE_SIZE; // 50 tiles (one screen at 1.0 zoom)
+pub const TILES_Y: i32 = GAME_HEIGHT / TILE_SIZE; // 37 tiles (one screen at 1.0 zoom)
 
-// Player dimensions and physics
+// Player dimensions and physics. This is the box that collides; PM is drawn taller than
+// it, at his own proportions (see pm_sprite.zig).
 pub const PLAYER_WIDTH: f32 = 24; // Was 14
 pub const PLAYER_HEIGHT: f32 = 36; // Was 16
 pub const PLAYER_WALK_SPEED: f32 = 200.0; // pixels/second — default pace
@@ -87,14 +102,20 @@ pub const HIGH_JUMP_MULTIPLIER: f32 = 1.2;
 // or PM would skip whole sections of Level 4.
 pub const AIR_JUMP_MULTIPLIER: f32 = 0.9;
 pub const AIR_JUMP_BURST_TIME: f32 = 0.3; // seconds the puff of pixels under his feet lasts
-pub const PLAYER_WALK_FRAME_TIME: f32 = 0.16; // seconds per walk-cycle frame
-pub const PLAYER_RUN_FRAME_TIME: f32 = 0.10; // faster legs to match the faster body
+// The walk and run cycles advance with the ground PM covers, so his legs speed up and
+// slow down with him. World pixels per frame, 8 frames per cycle.
+pub const PLAYER_WALK_FRAME_DISTANCE: f32 = 10.0;
+pub const PLAYER_RUN_FRAME_DISTANCE: f32 = 14.0;
+pub const PLAYER_IDLE_TICK: f32 = 0.15; // seconds per step of the breathing animation
 
 // Enemy (Bug) parameters
 pub const BUG_WIDTH: f32 = 16;
 pub const BUG_HEIGHT: f32 = 16;
 pub const BUG_WALK_SPEED: f32 = 80.0; // pixels/second (increased for visibility)
 pub const MAX_BUGS: usize = 48;
+// World pixels an enemy covers per frame of its 6-frame walk cycle.
+pub const BUG_WALK_FRAME_DISTANCE: f32 = 5.0;
+pub const BUG_CHARGE_FRAME_DISTANCE: f32 = 9.0;
 
 // Beetle (green armored bug) — the tougher cousin of the red bug, inspired by
 // the green rhino beetle on the title art. It takes two stomps: the first only
@@ -150,8 +171,6 @@ pub const PLATFORM_COLOR = rl.Color{ .r = 60, .g = 90, .b = 60, .a = 255 }; // P
 pub const PLAYER_COLOR = rl.Color{ .r = 100, .g = 180, .b = 255, .a = 255 }; // Bright blue (programmer)
 pub const BUG_COLOR = rl.Color{ .r = 200, .g = 80, .b = 80, .a = 255 }; // Red bug
 pub const BEETLE_COLOR = rl.Color{ .r = 60, .g = 170, .b = 75, .a = 255 }; // Green beetle carapace
-pub const BEETLE_SHELL_COLOR = rl.Color{ .r = 110, .g = 225, .b = 110, .a = 255 }; // Elytra highlight
-pub const BEETLE_CRACKED_COLOR = rl.Color{ .r = 150, .g = 190, .b = 70, .a = 255 }; // Damaged shell
 pub const TRACE_COLOR = rl.Color{ .r = 180, .g = 150, .b = 50, .a = 255 }; // Gold PCB traces
 pub const CHIP_COLOR = rl.Color{ .r = 40, .g = 40, .b = 45, .a = 255 }; // IC chip black
 pub const HUD_COLOR = rl.Color{ .r = 0, .g = 255, .b = 128, .a = 255 }; // Green terminal text

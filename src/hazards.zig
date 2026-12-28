@@ -5,13 +5,16 @@ const rl = @import("raylib");
 const config = @import("config.zig");
 const Tilemap = @import("tilemap.zig").Tilemap;
 const Player = @import("player.zig").Player;
+const tile_sprite = @import("tile_sprite.zig");
+
+const WIRE_WARNING: f32 = 0.35; // seconds a broken wire crackles before it drops a spark
 
 pub const Spark = struct {
     x: f32,
     y: f32,
     vy: f32, // Vertical velocity (falling speed)
     active: bool,
-    particle_timer: f32, // For visual effect
+    age: f32, // seconds since it fell, for the animation
 
     const Self = @This();
     const FALL_SPEED: f32 = 200.0; // Pixels per second
@@ -24,7 +27,7 @@ pub const Spark = struct {
             .y = y,
             .vy = FALL_SPEED,
             .active = true,
-            .particle_timer = 0,
+            .age = 0,
         };
     }
 
@@ -34,8 +37,7 @@ pub const Spark = struct {
         // Fall downward
         self.y += self.vy * dt;
 
-        // Update particle effect timer
-        self.particle_timer += dt;
+        self.age += dt;
 
         // Deactivate if below level bounds
         if (self.y > level_pixel_height) {
@@ -52,44 +54,18 @@ pub const Spark = struct {
         };
     }
 
-    pub fn render(self: *const Self) void {
+    /// Without a texture (it failed to load), sparks are plain boxes.
+    pub fn render(self: *const Self, texture: ?rl.Texture2D) void {
         if (!self.active) return;
 
-        // Bright electric spark color (orange-yellow)
-        const spark_color = rl.Color{ .r = 255, .g = 180, .b = 0, .a = 255 };
-        const glow_color = rl.Color{ .r = 255, .g = 100, .b = 0, .a = 100 };
-
-        const rect = self.getRect();
-
-        // Glow effect (larger, semi-transparent)
-        rl.drawRectangle(
-            @intFromFloat(rect.x - 2),
-            @intFromFloat(rect.y - 2),
-            @intFromFloat(rect.width + 4),
-            @intFromFloat(rect.height + 4),
-            glow_color,
-        );
-
-        // Core spark
-        rl.drawRectangle(
-            @intFromFloat(rect.x),
-            @intFromFloat(rect.y),
-            @intFromFloat(rect.width),
-            @intFromFloat(rect.height),
-            spark_color,
-        );
-
-        // Add some particle trails (small dots falling behind)
-        const total_f: f32 = self.particle_timer * 100.0;
-        const total_i: i32 = @intFromFloat(total_f);
-        const rem_i: i32 = @rem(total_i, @as(i32, 10));
-        const trail_offset: f32 = @floatFromInt(rem_i);
-        rl.drawCircle(
-            @intFromFloat(self.x),
-            @intFromFloat(self.y - trail_offset),
-            1.5,
-            rl.Color{ .r = 255, .g = 150, .b = 50, .a = 150 },
-        );
+        const tex = texture orelse {
+            rl.drawRectangleRec(self.getRect(), rl.Color{ .r = 255, .g = 180, .b = 0, .a = 255 });
+            return;
+        };
+        const frame: u8 = @intFromFloat(@mod(self.age / 0.06, tile_sprite.SPARK_FRAMES));
+        // It swells as it leaves the wire, or its tail would be drawn over the platform.
+        const size = @min(0.3 + self.age / 0.12, 1.0);
+        tile_sprite.drawSpark(tex, frame, self.x, self.y, size);
     }
 };
 
@@ -189,13 +165,20 @@ pub const SparkManager = struct {
         }
     }
 
-    pub fn render(self: *const Self) void {
-        var active_count: usize = 0;
-        for (0..self.count) |i| {
-            if (self.sparks[i].active) {
-                active_count += 1;
-                self.sparks[i].render();
-            }
+    pub fn render(self: *const Self, texture: ?rl.Texture2D) void {
+        if (texture) |tex| self.renderWires(tex);
+        for (self.sparks[0..self.count]) |*spark| spark.render(texture);
+    }
+
+    /// The broken wires sparks fall from. The next one to drop a spark lights up first.
+    fn renderWires(self: *const Self, texture: rl.Texture2D) void {
+        const tile: f32 = @floatFromInt(config.TILE_SIZE);
+        for (self.spawn_positions[0..self.spawn_point_count], 0..) |point, i| {
+            const lit = i == self.spawn_cycle and self.spawn_timer > self.spawn_interval - WIRE_WARNING and
+                @mod(self.spawn_timer, 0.1) < 0.07;
+            // The wire hangs from the platform tile that the spawn point is under.
+            const platform_y = (@floor(point.y / tile) - 1) * tile;
+            tile_sprite.draw(texture, tile_sprite.Piece.wire(lit), point.x - tile / 2, platform_y, rl.Color.white);
         }
     }
 

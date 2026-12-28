@@ -4,6 +4,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const config = @import("config.zig");
 const upgrades = @import("upgrades.zig");
+const tile_sprite = @import("tile_sprite.zig");
 
 pub const TileType = enum(u8) {
     empty = 0,
@@ -123,7 +124,8 @@ pub const Tilemap = struct {
 
     /// Render visible tiles, culling to the camera viewport.
     /// `cam_x` / `cam_y` are the top-left world-pixel coordinates of the viewport.
-    pub fn render(self: *const Self, cam_x: f32, cam_y: f32) void {
+    /// Without a texture (it failed to load), tiles are plain boxes.
+    pub fn render(self: *const Self, texture: ?rl.Texture2D, cam_x: f32, cam_y: f32) void {
         const ts: f32 = @floatFromInt(config.TILE_SIZE);
         const vw = config.VIEW_WIDTH;
         const vh = config.VIEW_HEIGHT;
@@ -147,56 +149,40 @@ pub const Tilemap = struct {
 
         for (start_row..end_row) |y| {
             for (start_col..end_col) |x| {
-                const tile = self.tiles[y][x];
-                const px: i32 = @intCast(x * @as(usize, @intCast(config.TILE_SIZE)));
-                const py: i32 = @intCast(y * @as(usize, @intCast(config.TILE_SIZE)));
-
-                switch (tile) {
-                    .solid => self.renderPlatformTile(px, py),
-                    .chip => self.renderChipTile(px, py),
-                    .trace => self.renderTraceTile(px, py),
-                    .capacitor => self.renderCapacitorTile(px, py),
-                    else => {},
-                }
+                self.renderTile(texture, @intCast(x), @intCast(y));
             }
         }
     }
 
-    fn renderPlatformTile(_: *const Self, px: i32, py: i32) void {
-        // PCB substrate green platform
-        rl.drawRectangle(px, py, config.TILE_SIZE, config.TILE_SIZE, config.PLATFORM_COLOR);
-        // Add some texture detail
-        rl.drawRectangle(px + 1, py + 1, config.TILE_SIZE - 2, 2, rl.Color{ .r = 80, .g = 120, .b = 80, .a = 255 });
-        rl.drawRectangle(px + 1, py + config.TILE_SIZE - 3, config.TILE_SIZE - 2, 2, rl.Color{ .r = 40, .g = 70, .b = 40, .a = 255 });
-    }
+    fn renderTile(self: *const Self, texture: ?rl.Texture2D, x: i32, y: i32) void {
+        const tile = self.getTile(x, y);
+        const px = x * config.TILE_SIZE;
+        const py = y * config.TILE_SIZE;
+        const tex = texture orelse {
+            switch (tile) {
+                .solid => rl.drawRectangle(px, py, config.TILE_SIZE, config.TILE_SIZE, config.PLATFORM_COLOR),
+                .chip, .capacitor => rl.drawRectangle(px, py, config.TILE_SIZE, config.TILE_SIZE, config.CHIP_COLOR),
+                .trace => rl.drawRectangle(px, py + 6, config.TILE_SIZE, 4, config.TRACE_COLOR),
+                else => {},
+            }
+            return;
+        };
 
-    fn renderChipTile(_: *const Self, px: i32, py: i32) void {
-        // IC chip appearance
-        rl.drawRectangle(px, py, config.TILE_SIZE, config.TILE_SIZE, config.CHIP_COLOR);
-        // Chip pins on sides
-        rl.drawRectangle(px - 2, py + 2, 4, 2, rl.Color{ .r = 150, .g = 150, .b = 150, .a = 255 });
-        rl.drawRectangle(px - 2, py + 6, 4, 2, rl.Color{ .r = 150, .g = 150, .b = 150, .a = 255 });
-        rl.drawRectangle(px - 2, py + 10, 4, 2, rl.Color{ .r = 150, .g = 150, .b = 150, .a = 255 });
-        rl.drawRectangle(px + config.TILE_SIZE - 2, py + 2, 4, 2, rl.Color{ .r = 150, .g = 150, .b = 150, .a = 255 });
-        rl.drawRectangle(px + config.TILE_SIZE - 2, py + 6, 4, 2, rl.Color{ .r = 150, .g = 150, .b = 150, .a = 255 });
-        rl.drawRectangle(px + config.TILE_SIZE - 2, py + 10, 4, 2, rl.Color{ .r = 150, .g = 150, .b = 150, .a = 255 });
-        // Chip label dot
-        rl.drawCircle(px + 4, py + 4, 2, rl.Color{ .r = 80, .g = 80, .b = 80, .a = 255 });
-    }
-
-    fn renderTraceTile(_: *const Self, px: i32, py: i32) void {
-        // PCB trace (gold colored line)
-        rl.drawRectangle(px, py + 6, config.TILE_SIZE, 4, config.TRACE_COLOR);
-    }
-
-    fn renderCapacitorTile(_: *const Self, px: i32, py: i32) void {
-        // Capacitor appearance (tall cylinder)
-        const cap_color = rl.Color{ .r = 50, .g = 50, .b = 180, .a = 255 };
-        rl.drawRectangle(px + 4, py, 8, config.TILE_SIZE, cap_color);
-        // Silver top
-        rl.drawRectangle(px + 4, py, 8, 3, rl.Color{ .r = 180, .g = 180, .b = 180, .a = 255 });
-        // Stripe
-        rl.drawRectangle(px + 4, py + 4, 8, 2, rl.Color{ .r = 100, .g = 100, .b = 200, .a = 255 });
+        const place = tile_sprite.Place.of(self.getTile(x - 1, y) == tile, self.getTile(x + 1, y) == tile);
+        const variety = tile_sprite.varietyAt(x, y);
+        const Piece = tile_sprite.Piece;
+        const piece = switch (tile) {
+            .solid => blk: {
+                // Each lamp blinks slowly, at its own time.
+                const offset: f32 = @floatFromInt(variety % 60);
+                break :blk Piece.board(place, variety, @sin(self.background_time * 2.2 + offset) > -0.2);
+            },
+            .chip => Piece.microchip(place, variety),
+            .capacitor => Piece.capacitor(@intCast(x)),
+            .trace => Piece.trace(variety),
+            else => return,
+        };
+        tile_sprite.draw(tex, piece, @floatFromInt(px), @floatFromInt(py), rl.Color.white);
     }
 
     pub fn renderBackground(self: *const Self) void {

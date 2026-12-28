@@ -224,6 +224,7 @@ pub const Game = struct {
     server_room: ?serverroom.ServerRoom,
     player_texture: ?rl.Texture2D,
     bug_texture: ?rl.Texture2D,
+    tile_texture: ?rl.Texture2D,
     opening_texture: ?rl.Texture2D,
     /// Seconds the title screen has been up with its music playing.
     opening_timer: f32,
@@ -261,6 +262,7 @@ pub const Game = struct {
 
         const player_texture = rl.loadTexture("assets/sprites/player.png") catch null;
         const bug_texture = rl.loadTexture("assets/sprites/bugs.png") catch null;
+        const tile_texture = rl.loadTexture("assets/sprites/tiles.png") catch null;
         const opening_texture = rl.loadTexture("assets/images/PM_OpeningImage.png") catch null;
 
         var game = Self{
@@ -292,6 +294,7 @@ pub const Game = struct {
             .server_room = null,
             .player_texture = player_texture,
             .bug_texture = bug_texture,
+            .tile_texture = tile_texture,
             .game_complete = false,
             .has_gamepad = false,
             .gamepad_name = null,
@@ -342,6 +345,9 @@ pub const Game = struct {
             rl.unloadTexture(tex);
         }
         if (self.bug_texture) |tex| {
+            rl.unloadTexture(tex);
+        }
+        if (self.tile_texture) |tex| {
             rl.unloadTexture(tex);
         }
     }
@@ -1053,7 +1059,8 @@ pub const Game = struct {
         const mag = config.SCREEN_SHAKE_MAGNITUDE * falloff;
         const rx: f32 = @floatFromInt(rl.getRandomValue(-100, 100));
         const ry: f32 = @floatFromInt(rl.getRandomValue(-100, 100));
-        return .{ .x = (rx / 100.0) * mag, .y = (ry / 100.0) * mag };
+        // Whole pixels, so the art stays sharp while it shakes.
+        return .{ .x = @round((rx / 100.0) * mag), .y = @round((ry / 100.0) * mag) };
     }
 
     /// A subtle flashing prompt, centered near the bottom of the screen.
@@ -1124,7 +1131,7 @@ pub const Game = struct {
 
             // Render tilemap (viewport-culled)
             const cam_wo = self.camera.getWorldOffset();
-            self.tilemap.render(cam_wo.x, cam_wo.y);
+            self.tilemap.render(self.tile_texture, cam_wo.x, cam_wo.y);
 
             // Render hackable platform markings
             self.hacks.render(self.tilemap.background_time, self.player.upgrades.has(.hack));
@@ -1139,10 +1146,10 @@ pub const Game = struct {
             self.renderDiskInWorld();
 
             // Render moving platforms (after tilemap, before bugs/player)
-            self.moving_platforms.render();
+            self.moving_platforms.render(self.tile_texture);
 
             // Render sparks (behind bugs and player)
-            self.sparks.render();
+            self.sparks.render(self.tile_texture);
 
             // Render enemies
             self.bugs.render(self.bug_texture);
@@ -1717,6 +1724,7 @@ fn testGame() Game {
         .server_room = null,
         .player_texture = null,
         .bug_texture = null,
+        .tile_texture = null,
         .opening_texture = null,
         .opening_timer = 0,
         .story = .{},

@@ -8,6 +8,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const config = @import("config.zig");
 const tilemap = @import("tilemap.zig");
+const tile_sprite = @import("tile_sprite.zig");
 const Player = @import("player.zig").Player;
 const TileType = tilemap.TileType;
 const MovingPlatformSpawn = tilemap.MovingPlatformSpawn;
@@ -70,68 +71,46 @@ pub const MovingPlatform = struct {
         };
     }
 
-    /// Base fill color for the platform body, tinted by the visual tile_type so
-    /// authors can vary the look while platforms stay readable as "moving".
-    fn fillColor(self: *const Self) rl.Color {
+    /// Tint by the visual tile_type, so authors can vary the look while platforms stay
+    /// readable as "moving".
+    fn tint(self: *const Self) rl.Color {
         return switch (self.tile_type) {
-            .chip => rl.Color{ .r = 40, .g = 52, .b = 70, .a = 255 },
-            .capacitor => rl.Color{ .r = 44, .g = 40, .b = 80, .a = 255 },
-            else => rl.Color{ .r = 46, .g = 70, .b = 92, .a = 255 }, // solid (default)
+            .chip => rl.Color{ .r = 205, .g = 220, .b = 245, .a = 255 },
+            .capacitor => rl.Color{ .r = 215, .g = 200, .b = 255, .a = 255 },
+            else => rl.Color.white, // solid (default)
         };
     }
 
-    pub fn render(self: *const Self) void {
+    /// Without a texture (it failed to load), platforms are plain boxes.
+    pub fn render(self: *const Self, texture: ?rl.Texture2D) void {
         if (!self.active) return;
+        const tex = texture orelse {
+            rl.drawRectangleRec(self.getRect(), rl.Color{ .r = 46, .g = 70, .b = 92, .a = 255 });
+            return;
+        };
 
-        const ts = config.TILE_SIZE;
-        const px: i32 = @intFromFloat(self.x);
-        const py: i32 = @intFromFloat(self.y);
-        const w: i32 = @intFromFloat(self.width);
-        const h: i32 = @intFromFloat(self.height);
+        const ts: f32 = @floatFromInt(config.TILE_SIZE);
+        const t: f32 = @floatCast(rl.getTime());
+        const Piece = tile_sprite.Piece;
+        const count: usize = @intFromFloat(self.width / ts);
 
-        const body = self.fillColor();
-        rl.drawRectangle(px, py, w, h, body);
-
-        // Per-tile seams so the platform reads at the same scale as static tiles.
-        const tile_count: i32 = @divTrunc(w, ts);
-        var seam: i32 = 1;
-        while (seam < tile_count) : (seam += 1) {
-            const sx = px + seam * ts;
-            rl.drawRectangle(sx, py, 1, h, rl.Color{ .r = 18, .g = 26, .b = 36, .a = 180 });
+        for (0..count) |i| {
+            const x = self.x + @as(f32, @floatFromInt(i)) * ts;
+            const place = tile_sprite.Place.of(i > 0, i + 1 < count);
+            // The engines are under the two ends.
+            if (place != .middle) tile_sprite.draw(tex, Piece.jet(@mod(t, 0.16) < 0.08), x, self.y, rl.Color.white);
+            tile_sprite.draw(tex, Piece.hover(place, @intCast(i)), x, self.y, self.tint());
         }
 
-        // Animated bright top edge — the main "this moves" cue.
-        const t: f32 = @floatCast(rl.getTime());
-        const pulse: u8 = @intFromFloat(140.0 + (@sin(t * 5.0) * 0.5 + 0.5) * 115.0);
-        const edge = rl.Color{ .r = 90, .g = 210, .b = 255, .a = pulse };
-        rl.drawRectangle(px, py, w, 2, edge);
-        rl.drawRectangle(px, py + h - 2, w, 2, rl.Color{ .r = 30, .g = 90, .b = 130, .a = 200 });
-        rl.drawRectangleLines(px, py, w, h, rl.Color{ .r = 110, .g = 200, .b = 240, .a = 90 });
-
-        // Directional chevrons scrolling along the travel axis to show motion.
-        const chev_color = rl.Color{ .r = 150, .g = 230, .b = 255, .a = 200 };
-        const cx = @as(f32, @floatFromInt(px)) + self.width / 2.0;
-        const cy = @as(f32, @floatFromInt(py)) + self.height / 2.0;
-        const wobble = @sin(t * 4.0) * 3.0;
+        // The top edge pulses, and an arrow slides the way it is going: both say "this moves".
+        const pulse: u8 = @intFromFloat(70.0 + 70.0 * @sin(t * 5.0));
+        rl.drawRectangleRec(.{ .x = self.x, .y = self.y, .width = self.width, .height = 2 }, rl.Color{ .r = 224, .g = 255, .b = 255, .a = pulse });
+        const slide = self.dir * @sin(t * 4.0) * 2.0;
+        const middle = self.x + (self.width - ts) / 2;
         if (self.vertical) {
-            // Point in the current travel direction (up = -1, down = +1).
-            const tip_y = cy + self.dir * (5.0 + wobble);
-            const base_y = cy - self.dir * 4.0;
-            rl.drawTriangle(
-                .{ .x = cx, .y = tip_y },
-                .{ .x = cx - 6, .y = base_y },
-                .{ .x = cx + 6, .y = base_y },
-                chev_color,
-            );
+            tile_sprite.drawArrow(tex, middle, self.y + 1 + slide * 0.5, self.dir * 90, rl.Color.white);
         } else {
-            const tip_x = cx + self.dir * (6.0 + wobble);
-            const base_x = cx - self.dir * 5.0;
-            rl.drawTriangle(
-                .{ .x = tip_x, .y = cy },
-                .{ .x = base_x, .y = cy - 5 },
-                .{ .x = base_x, .y = cy + 5 },
-                chev_color,
-            );
+            tile_sprite.drawArrow(tex, middle + slide, self.y + 1, if (self.dir > 0) 0 else 180, rl.Color.white);
         }
     }
 };
@@ -200,9 +179,9 @@ pub const MovingPlatformManager = struct {
         }
     }
 
-    pub fn render(self: *const Self) void {
+    pub fn render(self: *const Self, texture: ?rl.Texture2D) void {
         for (0..self.count) |i| {
-            self.platforms[i].render();
+            self.platforms[i].render(texture);
         }
     }
 

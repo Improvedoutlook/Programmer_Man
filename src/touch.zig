@@ -7,6 +7,7 @@
 //!   * Hold & swipe left  -> walk left  (for as long as the finger stays left)
 //!   * Hold & swipe right -> walk right
 //!   * ...push the swipe further out -> run (the modifier the pad puts on X)
+//!   * Swipe down in mid-air -> slam (needs the Force Push upgrade)
 //!   * Tap the highlighted platform  -> hack it (needs the hack upgrade)
 //!
 //! Movement is a "relative joystick": each finger remembers where it first
@@ -68,7 +69,7 @@ const resume_rect = rl.Rectangle{ .x = GW / 2 - 90, .y = GH - 62, .width = 180, 
 
 // --- Per-finger tracking ----------------------------------------------------
 // `scroll` and `resume_btn` only occur while the pause menu is up.
-const Kind = enum { pending, move, pause, hack, scroll, resume_btn };
+const Kind = enum { pending, move, pause, hack, slam, scroll, resume_btn };
 
 const Tracked = struct {
     id: i32 = -1,
@@ -94,8 +95,10 @@ var jump_pressed: bool = false; // rising edge: a tap lifted this frame
 var jump_hold_timer: f32 = 0; // > 0 => report jump as held (full-height jumps)
 var pause_pressed: bool = false; // rising edge: a finger landed on the pause button
 var hack_pressed: bool = false; // rising edge: a finger landed on the hack target
+var slam_pressed: bool = false; // rising edge: a finger swiped down
 var pause_active: bool = false; // a finger is currently on the pause button (for highlight)
 var resume_active: bool = false; // ...likewise for the pause menu's RESUME button
+var fresh_tap_at: Vec = .{ .x = 0, .y = 0 }; // where the newest finger landed
 var fresh_tap: bool = false; // a brand-new finger touched down this frame (menus)
 var drag_dy: f32 = 0; // vertical finger travel this frame (pause-menu scrolling)
 var paused_ui: bool = false; // pause menu on screen (set by render, read next frame)
@@ -124,6 +127,11 @@ fn kindForNewFinger(p: Vec, paused: bool, target: ?rl.Rectangle) Kind {
     return .pending;
 }
 
+/// Whether a finger that has travelled this far is swiping down rather than sideways.
+fn swipesDown(dx: f32, dy: f32) bool {
+    return dy > move_deadzone and dy > @abs(dx);
+}
+
 fn findTracked(id: i32) ?*Tracked {
     for (&tracked) |*t| {
         if (t.active and t.id == id) return t;
@@ -150,6 +158,7 @@ pub fn update() void {
     jump_pressed = false;
     pause_pressed = false;
     hack_pressed = false;
+    slam_pressed = false;
     fresh_tap = false;
     drag_dy = 0;
     if (jump_hold_timer > 0) jump_hold_timer = @max(0, jump_hold_timer - dt);
@@ -175,6 +184,7 @@ pub fn update() void {
         } else {
             // New finger down.
             fresh_tap = true;
+            fresh_tap_at = p;
             const slot = freeSlot() orelse continue;
             slot.* = .{
                 .id = id,
@@ -224,6 +234,10 @@ pub fn update() void {
         }
 
         const dx = t.last.x - t.start.x;
+        if (t.kind == .pending and swipesDown(dx, t.last.y - t.start.y)) {
+            t.kind = .slam;
+            slam_pressed = true;
+        }
         if (t.kind == .pending and @abs(dx) > move_deadzone) {
             t.kind = .move;
             has_interacted = true;
@@ -277,6 +291,11 @@ pub fn isHackPressed() bool {
     return is_web and hack_pressed;
 }
 
+/// True on the frame a finger's swipe turns out to be a downward one.
+pub fn isSlamPressed() bool {
+    return is_web and slam_pressed;
+}
+
 /// Pixels a finger dragged vertically this frame while the pause menu is up
 /// (positive = downward). Feeds controls.menuScrollDelta; always 0 elsewhere.
 pub fn dragDeltaY() f32 {
@@ -289,6 +308,11 @@ pub fn dragDeltaY() f32 {
 /// "confirm / continue" so the whole screen is one big button.
 pub fn anyTapPressed() bool {
     return is_web and fresh_tap;
+}
+
+/// Where a new finger touched down this frame, or null. For menus with things to aim at.
+pub fn tapPosition() ?Vec {
+    return if (anyTapPressed()) fresh_tap_at else null;
 }
 
 /// True while any finger is on the screen. The credits roll faster meanwhile.
@@ -327,7 +351,7 @@ pub fn render(state: GameState) void {
             drawPauseButton(true);
             drawButton(resume_rect, "RESUME", resume_active);
         },
-        .game_over => drawCenterButton("RESTART"),
+        .game_over => drawCenterButton("TRY AGAIN"),
         .victory => drawCenterButton("TAP TO CONTINUE"),
         else => {},
     }
@@ -414,4 +438,11 @@ test "a new finger hacks only on the target, and buttons come first" {
     try std.testing.expectEqual(Kind.scroll, kindForNewFinger(.{ .x = 350, .y = 305 }, true, target));
     const on_resume = Vec{ .x = resume_rect.x + 10, .y = resume_rect.y + 10 };
     try std.testing.expectEqual(Kind.resume_btn, kindForNewFinger(on_resume, true, resume_rect));
+}
+
+test "only a mostly downward swipe slams" {
+    try std.testing.expect(swipesDown(10, 50));
+    try std.testing.expect(!swipesDown(60, 50)); // walking, with a sloping thumb
+    try std.testing.expect(!swipesDown(0, 20)); // a shaky tap
+    try std.testing.expect(!swipesDown(0, -80));
 }

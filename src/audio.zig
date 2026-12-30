@@ -33,6 +33,9 @@ var disk_pickup_loaded: bool = false;
 var upgrade_installed_sound: rl.Sound = undefined;
 var upgrade_installed_loaded: bool = false;
 
+var coffee_sound: rl.Sound = undefined;
+var coffee_loaded: bool = false;
+
 // Bugs being launched off a hacked platform (see generateHackLaunchWave).
 var hack_launch_sound: rl.Sound = undefined;
 var hack_launch_loaded: bool = false;
@@ -73,6 +76,11 @@ pub fn loadSfx() void {
     upgrade_installed_sound = rl.loadSoundFromWave(installed_wave);
     rl.unloadWave(installed_wave);
     upgrade_installed_loaded = true;
+
+    const coffee_wave = generateJingleWave(coffee_jingle);
+    coffee_sound = rl.loadSoundFromWave(coffee_wave);
+    rl.unloadWave(coffee_wave);
+    coffee_loaded = true;
 
     const hack_wave = generateHackLaunchWave();
     hack_launch_sound = rl.loadSoundFromWave(hack_wave);
@@ -179,6 +187,14 @@ pub fn playUpgradeInstalled(volume: f32) void {
     rl.playSound(upgrade_installed_sound);
 }
 
+/// Play the perk-up of drinking a cup of coffee. `volume` is 0.0 to 1.0.
+pub fn playCoffee(volume: f32) void {
+    if (!coffee_loaded) return;
+    if (coffee_sound.frameCount == 0) return;
+    rl.setSoundVolume(coffee_sound, volume);
+    rl.playSound(coffee_sound);
+}
+
 /// A run of evenly spaced notes. The last one rings until `duration`.
 const Jingle = struct {
     notes: []const f32, // Hz
@@ -193,6 +209,14 @@ const disk_pickup_jingle = Jingle{
     .note_time = 0.06,
     .duration = 0.42,
     .decay = 9.0,
+};
+
+/// Two quick sips and a lift: A4 A4 E5 A5.
+const coffee_jingle = Jingle{
+    .notes = &.{ 440.00, 440.00, 659.25, 880.00 },
+    .note_time = 0.08,
+    .duration = 0.5,
+    .decay = 10.0,
 };
 
 /// A longer, more triumphant climb that dips before the top: G4 C5 E5 G5 E5 C6.
@@ -394,6 +418,11 @@ pub fn unloadSfx() void {
         rl.unloadSound(upgrade_installed_sound);
     }
     upgrade_installed_loaded = false;
+
+    if (coffee_loaded and coffee_sound.frameCount > 0) {
+        rl.unloadSound(coffee_sound);
+    }
+    coffee_loaded = false;
 
     if (hack_launch_loaded and hack_launch_sound.frameCount > 0) {
         rl.unloadSound(hack_launch_sound);

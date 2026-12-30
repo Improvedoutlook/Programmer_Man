@@ -11,6 +11,7 @@ pub const Upgrade = enum {
     extra_hp,
     hack,
     double_jump,
+    force_push,
 
     /// Name shown on the disk and in the Server Room. ASCII only: the default
     /// raylib font has no other glyphs.
@@ -20,6 +21,7 @@ pub const Upgrade = enum {
             .extra_hp => "EXTRA_HP.DLL",
             .hack => "HACK.SH",
             .double_jump => "DOUBLE_JUMP.BIN",
+            .force_push => "FORCE_PUSH.SH",
         };
     }
 
@@ -29,6 +31,7 @@ pub const Upgrade = enum {
             .extra_hp => "One extra hit point",
             .hack => "Launch bugs off marked platforms",
             .double_jump => "Jump again in mid-air",
+            .force_push => "Slam down and shake the bugs nearby",
         };
     }
 };

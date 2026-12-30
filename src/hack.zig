@@ -10,6 +10,7 @@ const rl = @import("raylib");
 const config = @import("config.zig");
 const Bug = @import("enemy.zig").Bug;
 const BugManager = @import("enemy.zig").BugManager;
+const Watcher = @import("enemy.zig").Watcher;
 const tilemap = @import("tilemap.zig");
 const HackPadSpawn = tilemap.HackPadSpawn;
 const MAX_HACK_PADS = tilemap.MAX_HACK_PADS;
@@ -385,20 +386,16 @@ test "the nearest pad with a bug on it is the target" {
 }
 
 test "every hackable platform still has a bug on it once the jumpers have wandered" {
-    for ([_][]const u8{ "assets/data/level3.json", "assets/data/level4.json" }) |path| {
+    for ([_][]const u8{ "assets/data/level3.json", "assets/data/level4.json", "assets/data/level5.json" }) |path| {
         var map = tilemap.Tilemap.initDefault();
         const level = try tilemap.loadLevelFromJson(&map, path);
         var bugs = BugManager.init();
         for (level.bug_spawns[0..level.bug_count]) |bug| {
-            const base_speed = switch (bug.kind) {
-                .bug => config.BUG_WALK_SPEED,
-                .beetle => config.BEETLE_WALK_SPEED,
-            };
-            bugs.spawn(bug.tile_x, bug.tile_y, bug.facing_right, base_speed * bug.speed, bug.ai, bug.kind);
+            bugs.spawn(bug.tile_x, bug.tile_y, bug.facing_right, Bug.baseSpeed(bug.kind) * bug.speed, bug.ai, bug.kind);
         }
 
         // Two minutes with PM nowhere near.
-        for (0..120 * 60) |_| bugs.update(test_dt, &map, -10000, -10000);
+        for (0..120 * 60) |_| bugs.update(test_dt, &map, Watcher.nowhere);
         for (level.hack_pads[0..level.hack_pad_count]) |spawn| {
             try std.testing.expect(HackPad.init(spawn).hasBug(&bugs));
         }

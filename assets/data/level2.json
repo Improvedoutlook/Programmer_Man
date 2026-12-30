@@ -4,6 +4,7 @@
         "kinds": "bug (red, 1 stomp, 100 pts) or beetle (green, 2 stomps, 200 pts)",
         "ai_types": "walker (default), jumper (beetles jump higher), charger (telegraphs then dashes at the player)",
         "server_door": "1x2-tile Server Room door; top-left tile coords; base must rest on a platform",
+        "coffee": "optional cups that refill one hit point; x/y is the tile one occupies, so its platform is at y + 1; put them somewhere high and out of the way",
         "disk": "optional floppy disk; x/y is the tile it occupies, so its platform is at y + 1; upgrade is high_jump, extra_hp, hack or double_jump; needs a server_door"
     },
     "name": "Danger Streets",
@@ -14,6 +15,7 @@
     "terminal": { "x": 107, "y": 9 },
     "server_door": { "x": 55, "y": 20 },
     "disk": { "x": 34, "y": 17, "upgrade": "extra_hp" },
+    "coffee": [{ "x": 44, "y": 16 }, { "x": 85, "y": 19 }],
     "ground": {
         "y": 35,
         "segments": [
@@ -26,6 +28,9 @@
         ]
     },
     "platforms": [
+        { "x1": 43, "x2": 46, "y": 17, "tile_type": "capacitor" },
+        { "x1": 84, "x2": 87, "y": 20, "tile_type": "capacitor" },
+
         { "x1": 4,   "x2": 13,  "y": 31, "tile_type": "solid" },
         { "x1": 10,  "x2": 19,  "y": 28, "tile_type": "chip",      "sparks": true },
         { "x1": 17,  "x2": 26,  "y": 25, "tile_type": "solid" },

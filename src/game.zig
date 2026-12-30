@@ -10,6 +10,8 @@ const Player = @import("player.zig").Player;
 const Tilemap = @import("tilemap.zig").Tilemap;
 const tilemap_builder = @import("tilemap.zig");
 const BugManager = @import("enemy.zig").BugManager;
+const Bug = @import("enemy.zig").Bug;
+const Watcher = @import("enemy.zig").Watcher;
 const terminal_sprite = @import("terminal_sprite.zig");
 const AiType = @import("tilemap.zig").AiType;
 const SparkManager = @import("hazards.zig").SparkManager;
@@ -49,6 +51,7 @@ fn webStartPressed() bool {
 pub const GameState = enum {
     opening,
     origin_story,
+    level_select,
     playing,
     paused,
     game_over,
@@ -170,6 +173,12 @@ const credit_lines = [_]CreditLine{
 
     .{ .text = "Tad Miller", .size = 24, .color = credit_body },
     .{ .text = "Amber Forest", .size = 20, .color = credit_track },
+    .{ .text = "", .size = 24, .color = credit_body },
+
+    // The artist asks for this exact wording, or the link; keep both.
+    .{ .text = "music by BossLevelVGM", .size = 24, .color = credit_body },
+    .{ .text = "https://BossLevelVGM.com", .size = 18, .color = credit_dim },
+    .{ .text = "Mink Pohawk", .size = 20, .color = credit_track },
     .{ .text = "", .size = 50, .color = credit_body },
 
     .{ .text = "And finally...", .size = 28, .color = credit_body },
@@ -217,6 +226,9 @@ pub const Game = struct {
     server_door_pos: ?struct { x: i32, y: i32 },
     /// This level's upgrade disk, or null if it has none.
     disk: ?Disk,
+    /// Cups of coffee still to be drunk in this level.
+    coffees: [tilemap_builder.MAX_COFFEES]tilemap_builder.CoffeeSpawn,
+    coffee_count: usize,
     /// Temporary message shown by showToast while toast_timer is positive.
     toast_buf: [96:0]u8,
     toast_timer: f32,
@@ -231,6 +243,9 @@ pub const Game = struct {
     opening_texture: ?rl.Texture2D,
     /// Seconds the title screen has been up with its music playing.
     opening_timer: f32,
+    /// The level selector's highlighted level, and whether Back returns to a paused game.
+    selected_level: u8 = 0,
+    selecting_from_pause: bool = false,
     story: Story,
     game_complete: bool,
     has_gamepad: bool,
@@ -248,7 +263,7 @@ pub const Game = struct {
     pause_scroll: f32,
 
     const Self = @This();
-    const MAX_LEVELS: u8 = 4; // Total number of levels (Level 1 = index 0, ..., Level 4 = index 3)
+    const MAX_LEVELS: u8 = 5; // Total number of levels (Level 1 = index 0, ..., Level 5 = index 4)
 
     pub fn init() Self {
         // Audio device is initialized in main.zig
@@ -294,6 +309,8 @@ pub const Game = struct {
             .terminal_pos = null,
             .server_door_pos = null,
             .disk = null,
+            .coffees = undefined,
+            .coffee_count = 0,
             .toast_buf = std.mem.zeroes([96:0]u8),
             .toast_timer = 0,
             .server_room = null,
@@ -371,6 +388,18 @@ pub const Game = struct {
         return wo.x;
     }
 
+    /// The level's data file. An unknown level has none, so it loads the fallback.
+    fn levelDataPath(level: u8) []const u8 {
+        return switch (level) {
+            0 => "assets/data/level1.json",
+            1 => "assets/data/level2.json",
+            2 => "assets/data/level3.json",
+            3 => "assets/data/level4.json",
+            4 => "assets/data/level5.json",
+            else => "",
+        };
+    }
+
     /// Looping background track for a given level index.
     fn levelMusicPath(level: u8) [:0]const u8 {
         return switch (level) {
@@ -378,6 +407,7 @@ pub const Game = struct {
             1 => "assets/music/danger_streets.mp3",
             2 => "assets/music/lone_fighter.mp3",
             3 => "assets/music/transmission.mp3",
+            4 => "assets/music/mink_pohawk.mp3",
             else => "assets/music/lost_in_hyperspace.mp3",
         };
     }
@@ -390,13 +420,6 @@ pub const Game = struct {
 
         // Reset tilemap (keep current dimensions; loadLevel can resize if needed)
         self.tilemap = Tilemap.initDefault();
-        self.tilemap.setBackgroundTheme(switch (level) {
-            0 => .motherboard,
-            1 => .cooling_bay,
-            2 => .core_chamber,
-            3 => .silicon_ascent,
-            else => .motherboard,
-        });
 
         // Reset bugs
         self.bugs.reset();
@@ -419,65 +442,32 @@ pub const Game = struct {
 
         // Drop the old level's disk (set from level data below when present)
         self.disk = null;
+        self.coffee_count = 0;
         self.toast_timer = 0;
 
         // Player spawn defaults (overridden by JSON data when available)
         var spawn_x: i32 = config.SPAWN_TILE_X;
         var spawn_y: i32 = config.SPAWN_TILE_Y;
 
-        // Load level data
-        switch (level) {
-            0 => {
-                if (tilemap_builder.loadLevel1FromJson(&self.tilemap)) |level_data| {
-                    self.applyLevelData(level_data, &spawn_x, &spawn_y);
-                } else |_| {
-                    // Fallback to hardcoded level if JSON parsing fails
-                    tilemap_builder.createLevel1(&self.tilemap);
-                    self.spawnBugsLevel1();
-                    self.spawnSparksLevel1();
-                    self.terminal_pos = .{ .x = 6, .y = 28 };
-                }
-            },
-            1 => {
-                if (tilemap_builder.loadLevelFromJson(&self.tilemap, "assets/data/level2.json")) |level_data| {
-                    self.applyLevelData(level_data, &spawn_x, &spawn_y);
-                } else |_| {
-                    // Fallback to hardcoded Level 1 if Level 2 JSON fails
-                    tilemap_builder.createLevel1(&self.tilemap);
-                    self.spawnBugsLevel1();
-                    self.spawnSparksLevel1();
-                    self.terminal_pos = .{ .x = 6, .y = 28 };
-                }
-            },
-            2 => {
-                if (tilemap_builder.loadLevelFromJson(&self.tilemap, "assets/data/level3.json")) |level_data| {
-                    self.applyLevelData(level_data, &spawn_x, &spawn_y);
-                } else |_| {
-                    // Fallback to hardcoded Level 1 if Level 3 JSON fails
-                    tilemap_builder.createLevel1(&self.tilemap);
-                    self.spawnBugsLevel1();
-                    self.spawnSparksLevel1();
-                    self.terminal_pos = .{ .x = 6, .y = 28 };
-                }
-            },
-            3 => {
-                if (tilemap_builder.loadLevelFromJson(&self.tilemap, "assets/data/level4.json")) |level_data| {
-                    self.applyLevelData(level_data, &spawn_x, &spawn_y);
-                } else |_| {
-                    tilemap_builder.createLevel1(&self.tilemap);
-                    self.spawnBugsLevel1();
-                    self.spawnSparksLevel1();
-                    self.terminal_pos = .{ .x = 6, .y = 28 };
-                }
-            },
-            else => {
-                // Default fallback for any unknown level index
-                tilemap_builder.createLevel1(&self.tilemap);
-                self.spawnBugsLevel1();
-                self.spawnSparksLevel1();
-                self.terminal_pos = .{ .x = 6, .y = 28 };
-            },
+        // Load level data, or a hardcoded level if the file is missing or broken.
+        if (tilemap_builder.loadLevelFromJson(&self.tilemap, levelDataPath(level))) |level_data| {
+            self.applyLevelData(level_data, &spawn_x, &spawn_y);
+        } else |_| {
+            tilemap_builder.createLevel1(&self.tilemap);
+            self.spawnBugsLevel1();
+            self.spawnSparksLevel1();
+            self.terminal_pos = .{ .x = 6, .y = 28 };
         }
+
+        // After loading, which starts the tilemap over with the default theme.
+        self.tilemap.setBackgroundTheme(switch (level) {
+            0 => .motherboard,
+            1 => .cooling_bay,
+            2 => .core_chamber,
+            3 => .silicon_ascent,
+            4 => .rollback,
+            else => .motherboard,
+        });
 
         // Defensive: a level with no Server Room door (old JSON or the hardcoded
         // createLevel1 fallback) has nothing to run the optimizing script, so it
@@ -508,7 +498,11 @@ pub const Game = struct {
         self.player.spawn_tile_y = spawn_y;
         self.player.x = @as(f32, @floatFromInt(spawn_x * config.TILE_SIZE)) + config.PLAYER_WIDTH / 2;
         self.player.y = @as(f32, @floatFromInt(spawn_y * config.TILE_SIZE));
+        self.player.facing_right = spawn_x * 2 < self.tilemap.level_width; // into the level
         self.state = .playing;
+
+        // The final level's new bug is the only one with a trick to it.
+        if (level == 4) self.showToast("Heisenbugs vanish when you look at them. Turn your back!", .{});
 
         // Snap the camera onto the new spawn point. Without this, the camera
         // keeps the previous level's position, and the very first frame after a
@@ -529,11 +523,7 @@ pub const Game = struct {
         // Spawn bugs from loaded data
         for (0..level_data.bug_count) |i| {
             const bug = level_data.bug_spawns[i];
-            const base_speed: f32 = switch (bug.kind) {
-                .bug => config.BUG_WALK_SPEED,
-                .beetle => config.BEETLE_WALK_SPEED,
-            };
-            const actual_speed = base_speed * bug.speed;
+            const actual_speed = Bug.baseSpeed(bug.kind) * bug.speed;
             self.bugs.spawn(bug.tile_x, bug.tile_y, bug.facing_right, actual_speed, bug.ai, bug.kind);
         }
 
@@ -563,6 +553,8 @@ pub const Game = struct {
         if (level_data.disk) |disk| {
             self.disk = .{ .x = disk.tile_x, .y = disk.tile_y, .upgrade = disk.upgrade, .state = .in_world };
         }
+        self.coffees = level_data.coffees;
+        self.coffee_count = level_data.coffee_count;
         spawn_x.* = level_data.player_spawn_x;
         spawn_y.* = level_data.player_spawn_y;
     }
@@ -689,6 +681,7 @@ pub const Game = struct {
         switch (self.state) {
             .opening => self.updateOpening(dt),
             .origin_story => self.updateOriginStory(dt),
+            .level_select => self.updateLevelSelect(input),
             .playing => self.updatePlaying(dt, input),
             .paused => self.updatePaused(dt, input),
             .game_over => self.updateGameOver(input),
@@ -761,10 +754,61 @@ pub const Game = struct {
         return rl.isKeyPressed(.enter) or rl.isKeyPressed(.kp_enter) or controls.isAnyGamepadButtonPressed() or touch.anyTapPressed();
     }
 
-    fn startGame(self: *Self) void {
+    /// Start a fresh run at any level, owning the upgrades of the levels before it.
+    fn startRun(self: *Self, level: u8) void {
+        if (self.victory_music) |*m| m.stop();
         if (self.opening_music) |*m| m.stop();
-        self.state = .playing;
-        self.loadLevel(0);
+        if (self.origin_music) |*m| m.stop();
+        if (self.game_over_music) |*m| m.stop();
+        if (self.credits_music) |*m| m.stop();
+        webSmoothScaling(false); // in case the origin story was up
+        self.game_complete = false;
+        self.resetRun();
+        for (startingUpgrades(level)) |upgrade| self.player.upgrades.add(upgrade);
+        self.state = .playing; // loadLevel only starts the level's music outside the title screen
+        self.loadLevel(level);
+    }
+
+    /// What PM would have found on his way to a level: one upgrade each, in order.
+    fn startingUpgrades(level: u8) []const Upgrade {
+        return std.enums.values(Upgrade)[0..level];
+    }
+
+    /// Open the level selector from the title, the pause menu or a game over.
+    fn enterLevelSelect(self: *Self) void {
+        self.selecting_from_pause = self.state == .paused;
+        self.selected_level = self.current_level;
+        self.state = .level_select;
+    }
+
+    fn updateLevelSelect(self: *Self, input: controls.FrameInput) void {
+        const menu = input.menu;
+        var chosen = menu.confirm;
+        var back = menu.back;
+
+        const last: i32 = Self.MAX_LEVELS - 1;
+        self.selected_level = @intCast(std.math.clamp(@as(i32, self.selected_level) + menu.step, 0, last));
+
+        if (menu.pointer) |p| {
+            for (0..Self.MAX_LEVELS) |level| {
+                if (rl.checkCollisionPointRec(p, levelRow(level))) {
+                    self.selected_level = @intCast(level);
+                    if (menu.pointer_pressed) chosen = true;
+                }
+            }
+            if (menu.pointer_pressed and rl.checkCollisionPointRec(p, back_button)) back = true;
+        }
+
+        if (back) {
+            if (self.selecting_from_pause) {
+                self.state = .paused; // the level is still there, untouched
+            } else {
+                self.state = .opening;
+                self.opening_timer = 0;
+            }
+        } else if (chosen) {
+            self.startRun(self.selected_level);
+        }
     }
 
     /// Show the title screen from the top, with its music.
@@ -777,7 +821,7 @@ pub const Game = struct {
 
     fn updateOpening(self: *Self, dt: f32) void {
         if (startPressed()) {
-            self.startGame();
+            self.enterLevelSelect();
             return;
         }
 
@@ -822,13 +866,15 @@ pub const Game = struct {
 
         // Land the player on / carry the player with any ridden moving platform
         self.moving_platforms.resolvePlayer(&self.player);
+        if (self.player.finishSlam()) self.shockBugs();
         self.player.updatePose(dt);
 
         self.updateDiskPickup();
+        self.updateCoffee();
 
         // Update enemies
-        // Chargers need the player's position to decide when to lock on.
-        self.bugs.update(dt, &self.tilemap, self.player.x, self.player.y);
+        // Chargers and heisenbugs react to where the player is and which way he faces.
+        self.bugs.update(dt, &self.tilemap, Watcher.of(&self.player));
 
         // Update sparks
         self.sparks.update(dt);
@@ -846,8 +892,13 @@ pub const Game = struct {
 
         // Check player-enemy collisions. A power stomp (smashing a bug at high
         // fall speed) kicks off a screen shake for extra impact.
+        const slamming = self.player.slamming;
         if (self.bugs.checkPlayerCollision(&self.player, dt)) {
             self.shake_timer = config.SCREEN_SHAKE_DURATION;
+            if (slamming) { // slammed right onto a bug: its neighbors feel it too
+                self.player.startShockwave();
+                self.shockBugs();
+            }
         }
 
         // Check player-spark collisions
@@ -918,6 +969,13 @@ pub const Game = struct {
         }
     }
 
+    /// Hit every bug near where PM's slam just landed.
+    fn shockBugs(self: *Self) void {
+        self.player.addScore(self.bugs.shockwave(self.player.x, self.player.y));
+        self.shake_timer = config.SCREEN_SHAKE_DURATION;
+        audio.playPowStomp(config.SFX_VOLUME);
+    }
+
     /// Track the hack target, and reward PM for any bugs a hack launches.
     fn updateHack(self: *Self, dt: f32, pressed: bool) void {
         const view = self.camera.getWorldOffset();
@@ -957,6 +1015,31 @@ pub const Game = struct {
         }
     }
 
+    /// Drink any coffee PM touches, for one hit point. At full health it stays for later.
+    fn updateCoffee(self: *Self) void {
+        const tile_size: f32 = @floatFromInt(config.TILE_SIZE);
+        var i: usize = 0;
+        while (i < self.coffee_count) {
+            const cup = self.coffees[i];
+            const touching = rl.checkCollisionRecs(self.player.getRect(), .{
+                .x = @floatFromInt(cup.tile_x * config.TILE_SIZE),
+                .y = @floatFromInt(cup.tile_y * config.TILE_SIZE),
+                .width = tile_size,
+                .height = tile_size,
+            });
+            if (touching and self.player.health < self.player.maxHealth()) {
+                self.player.addHealth();
+                audio.playCoffee(config.SFX_VOLUME);
+                self.showToast("Coffee! Battery +1", .{});
+                self.coffee_count -= 1;
+                self.coffees[i] = self.coffees[self.coffee_count];
+                continue;
+            }
+            if (touching and self.toast_timer <= 0) self.showToast("Battery full. Save the coffee for later", .{});
+            i += 1;
+        }
+    }
+
     /// Show a short message for TOAST_DURATION seconds, replacing any current one.
     fn showToast(self: *Self, comptime fmt: []const u8, args: anytype) void {
         _ = std.fmt.bufPrintZ(&self.toast_buf, fmt, args) catch return;
@@ -970,6 +1053,12 @@ pub const Game = struct {
         // swipe over the list can't dump the player back into play.
         if (input.pause_pressed) {
             self.state = .playing;
+            return;
+        }
+
+        const on_button = if (input.menu.pointer) |p| rl.checkCollisionPointRec(p, pause_levels_button) else false;
+        if (input.menu.submit or (input.menu.pointer_pressed and on_button)) {
+            self.enterLevelSelect();
             return;
         }
 
@@ -995,9 +1084,9 @@ pub const Game = struct {
             if (self.game_over_music) |*game_over_music| {
                 game_over_music.stop();
             }
-            // Full reset: go back to level 1 with fresh lives, score, and upgrades
-            self.resetRun();
-            self.loadLevel(0);
+            // Offer the level PM fell on, or any other, as a fresh run.
+            self.enterLevelSelect();
+            if (self.opening_music) |*m| m.play();
         }
     }
 
@@ -1128,6 +1217,12 @@ pub const Game = struct {
             return;
         }
 
+        if (self.state == .level_select) {
+            self.renderLevelSelect();
+            touch.render(self.state);
+            return;
+        }
+
         // === World-space rendering (scrolls with camera) ===
         // Jitter the camera while a power-stomp shake is active. The offset is
         // saved and restored around the draw so the shake never accumulates and
@@ -1157,6 +1252,7 @@ pub const Game = struct {
 
             // Render the upgrade disk waiting to be found
             self.renderDiskInWorld();
+            self.renderCoffee();
 
             // Render moving platforms (after tilemap, before bugs/player)
             self.moving_platforms.render(self.tile_texture);
@@ -1218,6 +1314,80 @@ pub const Game = struct {
         touch.render(self.state);
     }
 
+    // --- Level selector (all in the 800x600 framebuffer) --------------------
+    const LevelCard = struct { name: [:0]const u8, blurb: [:0]const u8, dark: rl.Color, light: rl.Color };
+
+    /// Names as in each level's data file; colors from its background.
+    const level_cards = [Self.MAX_LEVELS]LevelCard{
+        .{ .name = "Circuit Board Alpha", .blurb = "The motherboard, where it all begins", .dark = .{ .r = 18, .g = 52, .b = 50, .a = 255 }, .light = .{ .r = 92, .g = 224, .b = 176, .a = 255 } },
+        .{ .name = "Danger Streets", .blurb = "High platforms in the cooling bay", .dark = .{ .r = 20, .g = 42, .b = 72, .a = 255 }, .light = .{ .r = 96, .g = 190, .b = 255, .a = 255 } },
+        .{ .name = "Lone Fighter", .blurb = "Jumping bugs in the core chamber", .dark = .{ .r = 70, .g = 24, .b = 34, .a = 255 }, .light = .{ .r = 255, .g = 122, .b = 96, .a = 255 } },
+        .{ .name = "Silicon Ascent", .blurb = "A long climb up the heatsink tower", .dark = .{ .r = 40, .g = 38, .b = 82, .a = 255 }, .light = .{ .r = 172, .g = 160, .b = 255, .a = 255 } },
+        .{ .name = "The Rollback", .blurb = "Right to left, back to the first commit", .dark = .{ .r = 66, .g = 44, .b = 20, .a = 255 }, .light = .{ .r = 255, .g = 194, .b = 92, .a = 255 } },
+    };
+
+    const back_button = rl.Rectangle{ .x = 84, .y = 548, .width = 120, .height = 38 };
+    /// On the pause menu, beside the touch RESUME button (touch.resume_rect).
+    const pause_levels_button = rl.Rectangle{ .x = config.GAME_WIDTH - 84 - 176, .y = config.GAME_HEIGHT - 58, .width = 176, .height = 38 };
+
+    fn levelRow(level: usize) rl.Rectangle {
+        return .{ .x = 84, .y = 96 + 82 * @as(f32, @floatFromInt(level)), .width = config.GAME_WIDTH - 168, .height = 72 };
+    }
+
+    fn drawMenuButton(rect: rl.Rectangle, label: [:0]const u8) void {
+        rl.drawRectangleRec(rect, .{ .r = 16, .g = 34, .b = 32, .a = 255 });
+        rl.drawRectangleLinesEx(rect, 2, config.HUD_COLOR);
+        const width: f32 = @floatFromInt(rl.measureText(label, 20));
+        rl.drawText(label, @intFromFloat(rect.x + (rect.width - width) / 2), @intFromFloat(rect.y + 9), 20, config.HUD_COLOR);
+    }
+
+    fn renderLevelSelect(self: *const Self) void {
+        rl.clearBackground(.{ .r = 9, .g = 14, .b = 18, .a = 255 });
+        const dim = rl.Color{ .r = 130, .g = 160, .b = 150, .a = 255 };
+
+        const title = "SELECT A LEVEL";
+        rl.drawText(title, @divTrunc(config.GAME_WIDTH - rl.measureText(title, 40), 2), 32, 40, config.HUD_COLOR);
+
+        for (level_cards, 0..) |card, level| {
+            const row = levelRow(level);
+            const x: i32 = @intFromFloat(row.x);
+            const y: i32 = @intFromFloat(row.y);
+            const selected = level == self.selected_level;
+
+            rl.drawRectangleRec(row, if (selected) card.dark else .{ .r = 18, .g = 25, .b = 31, .a = 255 });
+            rl.drawRectangle(x, y, 72, 72, card.dark);
+            var number: [4]u8 = undefined;
+            const digit = std.fmt.bufPrintZ(&number, "{d}", .{level + 1}) catch "?";
+            rl.drawText(digit, x + 36 - @divTrunc(rl.measureText(digit, 40), 2), y + 17, 40, card.light);
+            rl.drawText(card.name, x + 92, y + 12, 24, if (selected) rl.Color.white else card.light);
+            rl.drawText(card.blurb, x + 92, y + 44, 16, if (selected) card.light else dim);
+
+            if (selected) {
+                rl.drawRectangleLinesEx(row, 3, card.light);
+                const tip: f32 = row.x + row.width - 24;
+                const middle: f32 = row.y + row.height / 2;
+                rl.drawTriangle(.{ .x = tip - 16, .y = middle - 12 }, .{ .x = tip - 16, .y = middle + 12 }, .{ .x = tip, .y = middle }, card.light);
+            }
+        }
+
+        // What the highlighted level starts with.
+        var buf: [160]u8 = undefined;
+        var line = std.io.fixedBufferStream(buf[0 .. buf.len - 1]);
+        const upgrades = startingUpgrades(self.selected_level);
+        line.writer().writeAll(if (upgrades.len == 0) "Starts with no upgrades" else "Starts with ") catch {};
+        for (upgrades, 0..) |upgrade, i| {
+            line.writer().print("{s}{s}", .{ if (i > 0) ", " else "", upgrade.fileName() }) catch {};
+        }
+        buf[line.pos] = 0;
+        rl.drawText(buf[0..line.pos :0], 84, 514, 16, dim);
+
+        drawMenuButton(back_button, "BACK");
+        if (self.selecting_from_pause) {
+            const warning = "Picking a level starts a new run";
+            rl.drawText(warning, config.GAME_WIDTH - 84 - rl.measureText(warning, 16), 559, 16, .{ .r = 255, .g = 205, .b = 60, .a = 255 });
+        }
+    }
+
     // --- Pause screen layout (all in the 800x600 framebuffer) ---------------
     // The pause screen is the game's controls menu: nothing advertises the
     // bindings during play, and the web page around the canvas carries no
@@ -1275,6 +1445,8 @@ pub const Game = struct {
         const resume_text = std.fmt.bufPrintZ(&resume_buf, "Press {s} to resume", .{resume_prompt}) catch "Press P or ESC to resume";
         const resume_w = rl.measureText(resume_text, 20);
         rl.drawText(resume_text, @divTrunc(config.SCREEN_WIDTH - resume_w, 2), 72, 20, config.HUD_COLOR);
+
+        drawMenuButton(pause_levels_button, "LEVEL SELECT");
 
         rl.drawText("CONTROLS", PAUSE_MARGIN, 104, 24, config.HUD_COLOR);
         rl.drawLine(PAUSE_MARGIN, 132, config.SCREEN_WIDTH - PAUSE_MARGIN, 132, dim);
@@ -1553,6 +1725,46 @@ pub const Game = struct {
         drawFloppy(cx, cy, disk.upgrade);
     }
 
+    /// Steaming mugs, standing on their platforms.
+    fn renderCoffee(self: *const Self) void {
+        const Part = struct { x: f32, y: f32, w: f32, h: f32, color: rl.Color };
+        const ink = rl.Color{ .r = 15, .g = 18, .b = 24, .a = 255 };
+        const mug = rl.Color{ .r = 240, .g = 236, .b = 225, .a = 255 };
+        const shade = rl.Color{ .r = 188, .g = 180, .b = 168, .a = 255 };
+        const coffee = rl.Color{ .r = 112, .g = 66, .b = 34, .a = 255 };
+        const heart = rl.Color{ .r = 70, .g = 225, .b = 110, .a = 255 }; // the full battery's green
+        // Offsets from the top left of the tile. The mug is 11 wide, with its handle on the right.
+        const parts = [_]Part{
+            .{ .x = 1, .y = 4, .w = 11, .h = 12, .color = ink },
+            .{ .x = 11, .y = 6, .w = 5, .h = 7, .color = ink },
+            .{ .x = 12, .y = 7, .w = 3, .h = 5, .color = shade },
+            .{ .x = 12, .y = 8, .w = 1, .h = 3, .color = ink },
+            .{ .x = 2, .y = 5, .w = 9, .h = 10, .color = mug },
+            .{ .x = 9, .y = 7, .w = 2, .h = 8, .color = shade },
+            .{ .x = 3, .y = 5, .w = 7, .h = 2, .color = coffee },
+            .{ .x = 5, .y = 9, .w = 2, .h = 4, .color = heart }, // a plus sign
+            .{ .x = 4, .y = 10, .w = 4, .h = 2, .color = heart },
+        };
+        const time = self.tilemap.background_time;
+        for (self.coffees[0..self.coffee_count]) |cup| {
+            const x: f32 = @floatFromInt(cup.tile_x * config.TILE_SIZE);
+            const y: f32 = @floatFromInt(cup.tile_y * config.TILE_SIZE);
+            const pulse = 0.5 + 0.5 * @sin(time * 4.0);
+            for ([_]f32{ 19, 14 }) |radius| {
+                rl.drawCircleV(.{ .x = x + 7, .y = y + 9 }, radius + 2.0 * pulse, .{ .r = 255, .g = 214, .b = 150, .a = @intFromFloat(16.0 + 16.0 * pulse) });
+            }
+            for (parts) |part| rl.drawRectangleRec(.{ .x = x + part.x, .y = y + part.y, .width = part.w, .height = part.h }, part.color);
+            // Two wisps of steam, swaying as they rise and fade.
+            for ([_]f32{ 4, 8 }, 0..) |wisp, w| {
+                for (0..4) |i| {
+                    const up = @mod(time * 8.0 + @as(f32, @floatFromInt(i)) * 3.0 + @as(f32, @floatFromInt(w)) * 1.5, 12.0);
+                    const sway = @sin(up * 0.7 + time * 2.0) * 1.5;
+                    rl.drawRectangleRec(.{ .x = x + wisp + sway, .y = y + 2 - up, .width = 2, .height = 2 }, .{ .r = 255, .g = 255, .b = 255, .a = @intFromFloat(150.0 * (1.0 - up / 12.0)) });
+                }
+            }
+        }
+    }
+
     /// Draw a 14x14 floppy disk centered on (cx, cy).
     fn drawFloppy(cx: f32, cy: f32, upgrade: Upgrade) void {
         const Part = struct { x: f32, y: f32, w: f32, h: f32, color: rl.Color };
@@ -1727,6 +1939,8 @@ fn testGame() Game {
         .terminal_pos = null,
         .server_door_pos = null,
         .disk = null,
+        .coffees = undefined,
+        .coffee_count = 0,
         .toast_buf = std.mem.zeroes([96:0]u8),
         .toast_timer = 0,
         .server_room = null,
@@ -1792,6 +2006,7 @@ fn testInput(submit: bool) controls.FrameInput {
         .pause_pressed = false,
         .restart_pressed = false,
         .hack_pressed = false,
+        .slam_pressed = false,
         .has_gamepad = false,
         .gamepad_name = null,
     };
@@ -1940,15 +2155,17 @@ test "installed upgrades work at once, carry into later levels, and end with the
     var restart = testInput(false);
     restart.restart_pressed = true;
     game.updateGameOver(restart);
+    game.selected_level = 0;
+    game.updateLevelSelect(testMenu(.{ .confirm = true }));
     try std.testing.expectEqual(GameState.playing, game.state);
     try std.testing.expect(!game.player.upgrades.has(.high_jump));
     try std.testing.expectEqual(config.BASE_HEALTH, game.player.maxHealth());
     try std.testing.expectEqual(config.BASE_HEALTH, game.player.health);
 }
 
-/// PM's last hit point on his last life, with a bug walking into him.
+/// PM's last hit point with no lives to spare, with a bug walking into him.
 fn testAboutToDie(game: *Game) void {
-    game.player.lives = 1;
+    game.player.lives = 0;
     game.player.health = 1;
     game.player.invincible_timer = 0;
     game.player.on_ground = true;
@@ -1982,6 +2199,10 @@ test "game over while carrying a disk and owning upgrades starts a clean run" {
     var restart = testInput(false);
     restart.restart_pressed = true;
     game.updateGameOver(restart);
+    try std.testing.expectEqual(GameState.level_select, game.state);
+    try std.testing.expectEqual(@as(u8, 2), game.selected_level); // where he fell
+    game.selected_level = 0;
+    game.updateLevelSelect(testMenu(.{ .confirm = true }));
     try std.testing.expectEqual(GameState.playing, game.state);
     try expectFreshRun(&game);
 }
@@ -2036,7 +2257,7 @@ test "finishing a level with an uninstalled disk forfeits only that upgrade" {
 }
 
 test "a new game after the credits starts with nothing from the last run" {
-    var game = testGameAtTerminal(3);
+    var game = testGameAtTerminal(Game.MAX_LEVELS - 1);
     for (std.enums.values(Upgrade)) |upgrade| game.player.installUpgrade(upgrade);
     game.player.score = 9999;
     game.player.lives = 1;
@@ -2107,13 +2328,123 @@ test "the title screen gives way to the origin story and back again" {
     game.updateOriginStory(1);
     try std.testing.expectEqual(GameState.origin_story, game.state);
 
-    game.startGame();
+    game.startRun(0);
     try std.testing.expectEqual(GameState.playing, game.state);
+}
+
+fn testMenu(menu: controls.MenuInput) controls.FrameInput {
+    var input = testInput(false);
+    input.menu = menu;
+    return input;
+}
+
+test "the level selector starts any level, by keys or by pointer" {
+    for (0..Game.MAX_LEVELS) |level| {
+        var game = testGame();
+        game.state = .opening;
+        game.enterLevelSelect();
+        for (0..level) |_| game.updateLevelSelect(testMenu(.{ .step = 1 }));
+        try std.testing.expectEqual(GameState.level_select, game.state);
+        game.updateLevelSelect(testMenu(.{ .confirm = true }));
+        try std.testing.expectEqual(GameState.playing, game.state);
+        try std.testing.expectEqual(level, game.current_level);
+
+        const row = Game.levelRow(level);
+        const middle = rl.Vector2{ .x = row.x + row.width / 2, .y = row.y + row.height / 2 };
+        game = testGame();
+        game.state = .opening;
+        game.enterLevelSelect();
+        game.updateLevelSelect(testMenu(.{ .pointer = middle })); // hovering only highlights
+        try std.testing.expectEqual(GameState.level_select, game.state);
+        try std.testing.expectEqual(level, game.selected_level);
+        game.updateLevelSelect(testMenu(.{ .pointer = middle, .pointer_pressed = true }));
+        try std.testing.expectEqual(GameState.playing, game.state);
+        try std.testing.expectEqual(level, game.current_level);
+    }
+}
+
+test "the level selector stops at both ends, and Back goes where it came from" {
+    var game = testGame();
+    game.state = .opening;
+    game.enterLevelSelect();
+    game.updateLevelSelect(testMenu(.{ .step = -1 }));
+    try std.testing.expectEqual(@as(u8, 0), game.selected_level);
+    for (0..Game.MAX_LEVELS + 2) |_| game.updateLevelSelect(testMenu(.{ .step = 1 }));
+    try std.testing.expectEqual(Game.MAX_LEVELS - 1, game.selected_level);
+    game.updateLevelSelect(testMenu(.{ .back = true }));
+    try std.testing.expectEqual(GameState.opening, game.state);
+
+    // From a paused game, nothing about that game changes.
+    game.startRun(2);
+    game.player.score = 700;
+    game.state = .paused;
+    game.updatePaused(0, testMenu(.{ .submit = true }));
+    try std.testing.expectEqual(GameState.level_select, game.state);
+    try std.testing.expectEqual(@as(u8, 2), game.selected_level);
+    game.updateLevelSelect(testMenu(.{ .step = 1 }));
+    const button = Game.back_button;
+    game.updateLevelSelect(testMenu(.{ .pointer = .{ .x = button.x + 5, .y = button.y + 5 }, .pointer_pressed = true }));
+    try std.testing.expectEqual(GameState.paused, game.state);
+    try std.testing.expectEqual(@as(u8, 2), game.current_level);
+    try std.testing.expectEqual(@as(i32, 700), game.player.score);
+}
+
+test "the level selector's names match the level files" {
+    for (Game.level_cards, 0..) |card, level| {
+        const json = try std.fs.cwd().readFileAlloc(std.testing.allocator, Game.levelDataPath(@intCast(level)), 256 * 1024);
+        defer std.testing.allocator.free(json);
+        var buf: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&buf, "\"name\": \"{s}\"", .{card.name});
+        try std.testing.expect(std.mem.indexOf(u8, json, name) != null);
+    }
+}
+
+test "a run started at any level is fresh, with every earlier upgrade" {
+    for ([_]GameState{ .opening, .playing, .paused, .server_room, .game_over, .credits }) |state| {
+        for (0..Game.MAX_LEVELS) |level| {
+            var game = testGame();
+            game.state = state;
+            game.game_complete = true;
+            game.player.lives = 0;
+            game.player.score = 500;
+            game.player.upgrades.add(.force_push);
+            game.startRun(@intCast(level));
+            try std.testing.expectEqual(GameState.playing, game.state);
+            try std.testing.expectEqual(level, game.current_level);
+            try std.testing.expect(!game.game_complete);
+            try std.testing.expectEqual(config.INITIAL_LIVES, game.player.lives);
+            try std.testing.expectEqual(@as(i32, 0), game.player.score);
+            try std.testing.expectEqual(game.player.maxHealth(), game.player.health);
+            // Those before this level's own disk, and no later ones.
+            for (std.enums.values(Upgrade)) |upgrade| {
+                const earlier = @intFromEnum(upgrade) < @intFromEnum(game.disk.?.upgrade);
+                try std.testing.expectEqual(earlier, game.player.upgrades.has(upgrade));
+            }
+        }
+    }
+}
+
+test "every level has its own music, and the file is there" {
+    for (0..Game.MAX_LEVELS) |level| {
+        const path = Game.levelMusicPath(@intCast(level));
+        try std.fs.cwd().access(path, .{});
+        for (0..level) |other| {
+            try std.testing.expect(!std.mem.eql(u8, path, Game.levelMusicPath(@intCast(other))));
+        }
+    }
+}
+
+test "every level shows its own background" {
+    var game = testGame();
+    for ([_]@TypeOf(game.tilemap.background_theme){ .motherboard, .cooling_bay, .core_chamber, .silicon_ascent, .rollback }, 0..) |theme, level| {
+        game.loadLevel(@intCast(level));
+        try std.testing.expectEqual(theme, game.tilemap.background_theme);
+    }
 }
 
 test "every level's terminal stands on a platform" {
     var game = testGame();
-    for ([_]u8{ 0, 1, 2, 3, 99 }) |level| { // 99 is the hardcoded fallback
+    for ([_]u8{ 0, 1, 2, 3, 4, 99 }) |level| { // 99 is the hardcoded fallback
         game.loadLevel(level);
         const terminal = game.terminal_pos.?;
         for ([_]i32{ 0, 1 }) |column| {
@@ -2259,4 +2590,243 @@ test "PM stands, walks, and double jumps on a moving platform like on the ground
         for (0..15) |_| game.updatePlaying(dt, jump);
         try std.testing.expect(!game.player.on_ground);
     }
+}
+
+/// Every tile PM can stand on in a level, found by trying walks and jumps with his real
+/// physics. Moving platforms count as solid along their whole path.
+const TestReach = struct {
+    const dt: f32 = 1.0 / 60.0;
+    const Cell = struct { x: u16, y: u16 };
+    const Lift = struct { x1: f32, x2: f32, top: f32, bottom: f32, boarded: bool = false };
+
+    tilemap: Tilemap,
+    seen: [config.MAX_LEVEL_HEIGHT][config.MAX_LEVEL_WIDTH]bool,
+    queue: [8192]Cell,
+    count: usize,
+    lifts: [tilemap_builder.MAX_MOVING_PLATFORMS]Lift,
+    lift_count: usize,
+
+    fn explore(self: *TestReach, level: *const Game, upgrades: []const Upgrade, x: i32, y: i32) void {
+        self.tilemap = level.tilemap;
+        self.seen = std.mem.zeroes(@TypeOf(self.seen));
+        self.count = 0;
+        self.lift_count = 0;
+        const tile = config.TILE_SIZE;
+        for (level.moving_platforms.platforms[0..level.moving_platforms.count]) |p| {
+            if (p.vertical) {
+                self.lifts[self.lift_count] = .{ .x1 = p.x, .x2 = p.x + p.width, .top = p.min_pos, .bottom = p.max_pos };
+                self.lift_count += 1;
+                continue;
+            }
+            var px: i32 = @intFromFloat(p.min_pos / tile);
+            while (@as(f32, @floatFromInt(px * tile)) < p.max_pos + p.width) : (px += 1) {
+                self.tilemap.setTile(px, @intFromFloat(p.y / tile), .solid);
+            }
+        }
+
+        self.add(x * tile + tile / 2, y * tile);
+        var next: usize = 0;
+        while (next < self.count) : (next += 1) {
+            for ([_]f32{ -1, 1 }) |direction| {
+                for ([_]bool{ false, true }) |run| {
+                    self.attempt(self.queue[next], upgrades, direction, run, null, 0, 0);
+                    // Straight up from the tile's far edge, then over: the way around an overhang.
+                    for ([_]u32{ 12, 20 }) |wait| self.attempt(self.queue[next], upgrades, direction, run, 0, 90, wait);
+                    for ([_]u32{ 0, 8, 20 }) |run_up| {
+                        for ([_]u32{ 12, 24, 90 }) |steer| self.attempt(self.queue[next], upgrades, direction, run, run_up, steer, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    fn add(self: *TestReach, px: i32, py: i32) void {
+        const x: usize = @intCast(@divFloor(px, config.TILE_SIZE));
+        const y: usize = @intCast(@divFloor(py, config.TILE_SIZE));
+        if (self.seen[y][x]) return;
+        self.seen[y][x] = true;
+        self.queue[self.count] = .{ .x = @intCast(x), .y = @intCast(y) };
+        self.count += 1;
+    }
+
+    /// Coming down anywhere within a lift's travel, PM can land on it if he times it
+    /// right, and then ride it to any height.
+    fn boardLifts(self: *TestReach, player: *const Player) void {
+        if (player.vy < 0) return; // still rising
+        for (self.lifts[0..self.lift_count]) |*lift| {
+            if (lift.boarded or player.x < lift.x1 or player.x >= lift.x2) continue;
+            if (player.y < lift.top or player.y > lift.bottom) continue;
+            lift.boarded = true;
+            var y = lift.top;
+            while (y <= lift.bottom) : (y += config.TILE_SIZE) {
+                var x = lift.x1;
+                while (x < lift.x2) : (x += config.TILE_SIZE) self.add(@intFromFloat(x), @intFromFloat(y));
+            }
+        }
+    }
+
+    /// Move one way from a cell, jumping on frame `jump_at` and letting go of the
+    /// direction `steer` frames later, or first pressing it on frame `wait`. Everywhere PM stands along the way is reachable.
+    fn attempt(self: *TestReach, from: Cell, upgrades: []const Upgrade, direction: f32, run: bool, jump_at: ?u32, steer: u32, wait: u32) void {
+        var player = Player.init();
+        for (upgrades) |upgrade| player.upgrades.add(upgrade);
+        player.x = @floatFromInt(@as(i32, from.x) * config.TILE_SIZE + 8);
+        if (wait > 0) player.x -= direction * 7;
+        player.y = @floatFromInt(@as(i32, from.y) * config.TILE_SIZE);
+        player.on_ground = true;
+        var frame: u32 = 0;
+        while (frame < 120) : (frame += 1) {
+            var input = testInput(false);
+            const jumped = if (jump_at) |at| frame >= at else false;
+            input.move_x = if (frame < wait or (jumped and frame > jump_at.? + steer)) 0 else direction;
+            input.run_down = run;
+            input.jump_down = jumped;
+            input.jump_pressed = jumped and frame == jump_at.?;
+            // The mid-air jump comes at the top of the first one.
+            if (jumped and !player.on_ground and player.vy > 0 and player.air_jump_ready and player.upgrades.has(.double_jump)) input.jump_pressed = true;
+            player.handleInput(input);
+            player.update(dt, &self.tilemap);
+            if (player.lives < config.INITIAL_LIVES) return; // fell in a pit
+            self.boardLifts(&player);
+            if (player.on_ground) {
+                const x: i32 = @intFromFloat(player.x);
+                const y: i32 = @intFromFloat(player.y);
+                // Only from cells with a floor under their middle, or a retry from there falls.
+                if (self.tilemap.isSolid(@divFloor(x, config.TILE_SIZE), @divFloor(y, config.TILE_SIZE))) self.add(x, y);
+                if (jumped and frame > jump_at.? + 2) return;
+            }
+        }
+    }
+
+    fn stands(self: *const TestReach, x: i32, y: i32) bool {
+        return self.seen[@intCast(y)][@intCast(x)];
+    }
+};
+
+// PM can get to everything he has to, and back again.
+test "Level 5 can be finished with no upgrades, from right to left" {
+    const Place = struct { x: i32, y: i32 };
+    var game = testGame();
+    game.loadLevel(4);
+    const terminal = game.terminal_pos.?;
+    try std.testing.expect(game.player.spawn_tile_x * 10 > game.tilemap.level_width * 9);
+    try std.testing.expect(terminal.x < @divTrunc(game.tilemap.level_width, 10));
+    try std.testing.expect(!game.player.facing_right);
+
+    const start = Place{ .x = game.player.spawn_tile_x, .y = game.player.spawn_tile_y };
+    const end = Place{ .x = terminal.x + 1, .y = terminal.y + 2 };
+    const reach = try std.testing.allocator.create(TestReach);
+    defer std.testing.allocator.destroy(reach);
+    for ([_]Place{ start, end }) |from| {
+        reach.explore(&game, &.{}, from.x, from.y);
+        const door = game.server_door_pos.?;
+        for ([_]Place{ start, end, .{ .x = door.x, .y = door.y + 2 }, .{ .x = game.disk.?.x, .y = game.disk.?.y + 1 } }) |to| {
+            errdefer std.debug.print("from {d},{d}: no way to {d},{d}\n", .{ from.x, from.y, to.x, to.y });
+            try std.testing.expect(reach.stands(to.x, to.y));
+        }
+        for (game.bugs.bugs[0..game.bugs.count]) |bug| {
+            const x: i32 = @intFromFloat(bug.x / config.TILE_SIZE);
+            const y: i32 = @intFromFloat(bug.y / config.TILE_SIZE);
+            errdefer std.debug.print("from {d},{d}: no way to the bug at {d},{d}\n", .{ from.x, from.y, x, y });
+            try std.testing.expect(reach.stands(x, y));
+        }
+    }
+}
+
+test "every level fits the engine's limits" {
+    for (0..Game.MAX_LEVELS) |level| {
+        var tilemap = Tilemap.initDefault();
+        const data = try tilemap_builder.loadLevelFromJson(&tilemap, Game.levelDataPath(@intCast(level)));
+        try std.testing.expect(data.bug_count < tilemap_builder.MAX_SPAWN_ENTRIES);
+        try std.testing.expect(data.spark_count <= SparkManager.MAX_SPAWN_POINTS);
+        try std.testing.expect(data.moving_platform_count < tilemap_builder.MAX_MOVING_PLATFORMS);
+    }
+}
+
+test "every level has coffee on ledges PM can get to with the upgrades he could own by then" {
+    const reach = try std.testing.allocator.create(TestReach);
+    defer std.testing.allocator.destroy(reach);
+    var game = testGame();
+    for (0..Game.MAX_LEVELS) |level| {
+        game.loadLevel(@intCast(level));
+        try std.testing.expect(game.coffee_count >= 2);
+        // One upgrade per level, in order.
+        reach.explore(&game, std.enums.values(Upgrade)[0 .. level + 1], game.player.spawn_tile_x, game.player.spawn_tile_y);
+        for (game.coffees[0..game.coffee_count]) |cup| {
+            errdefer std.debug.print("level {d}: coffee at {d},{d}\n", .{ level + 1, cup.tile_x, cup.tile_y });
+            try std.testing.expect(!game.tilemap.isSolid(cup.tile_x, cup.tile_y));
+            try std.testing.expect(game.tilemap.isSolid(cup.tile_x, cup.tile_y + 1));
+            try std.testing.expect(reach.stands(cup.tile_x, cup.tile_y + 1));
+        }
+    }
+}
+
+test "coffee refills one hit point, waits while the battery is full, and is gone once drunk" {
+    var game = testGame();
+    game.loadLevel(0);
+    const cups = game.coffee_count;
+    game.player.x = @floatFromInt(game.coffees[0].tile_x * config.TILE_SIZE + 8);
+    game.player.y = @floatFromInt((game.coffees[0].tile_y + 1) * config.TILE_SIZE);
+    game.updateCoffee();
+    try std.testing.expectEqual(cups, game.coffee_count);
+
+    game.player.health = 1;
+    game.updateCoffee();
+    game.updateCoffee();
+    try std.testing.expectEqual(@as(i32, 2), game.player.health);
+    try std.testing.expectEqual(cups - 1, game.coffee_count);
+
+    game.loadLevel(0);
+    try std.testing.expectEqual(cups, game.coffee_count);
+    game.loadLevel(99); // the hardcoded fallback has none
+    try std.testing.expectEqual(@as(usize, 0), game.coffee_count);
+}
+
+test "Level 5 has a use for every movement upgrade" {
+    var game = testGame();
+    game.loadLevel(4);
+    const reach = try std.testing.allocator.create(TestReach);
+    defer std.testing.allocator.destroy(reach);
+
+    // With High Jump, the ledges up the arena's left wall are a way out on their own.
+    var no_stairs = game;
+    for (172..175) |x| no_stairs.tilemap.setTile(@intCast(x), 30, .empty);
+    for (175..190) |x| {
+        for (27..43) |y| no_stairs.tilemap.setTile(@intCast(x), @intCast(y), .empty);
+    }
+    reach.explore(&no_stairs, &.{}, 180, 46);
+    try std.testing.expect(!reach.stands(172, 39) and !reach.stands(165, 26));
+    reach.explore(&no_stairs, &.{.high_jump}, 180, 46);
+    try std.testing.expect(reach.stands(172, 39) and reach.stands(165, 26));
+
+    // The pit can be crossed without its moving platform, but only with a double jump.
+    game.moving_platforms.reset();
+    const over = 144; // on the far side
+    reach.explore(&game, &.{.high_jump}, 165, 26);
+    try std.testing.expect(!reach.stands(over, 26));
+    reach.explore(&game, &.{ .high_jump, .double_jump }, 165, 26);
+    try std.testing.expect(reach.stands(over, 26));
+}
+
+test "slamming next to a phased heisenbug in the level scores it" {
+    var game = testGame();
+    game.loadLevel(4);
+    game.player.upgrades.add(.force_push);
+    const bug = game.bugs.bugs[0];
+    game.bugs.reset();
+    game.bugs.bugs[0] = bug;
+    game.bugs.count = 1;
+    game.player.x = bug.x + 50;
+    game.player.y = bug.y - 80;
+    game.player.vy = -10;
+    for (0..20) |_| game.bugs.update(1.0 / 60.0, &game.tilemap, Watcher.of(&game.player));
+    try std.testing.expect(game.bugs.bugs[0].isPhased());
+
+    var input = testInput(false);
+    input.slam_pressed = true;
+    game.updatePlaying(1.0 / 60.0, input);
+    for (0..40) |_| game.updatePlaying(1.0 / 60.0, testInput(false));
+    try std.testing.expectEqual(config.POINTS_PER_HEISENBUG, game.player.score);
+    try std.testing.expect(game.all_bugs_defeated);
+    try std.testing.expectEqual(config.BASE_HEALTH, game.player.health);
 }

@@ -83,10 +83,15 @@ fn paletteFor(variant: u8) Palette {
             .floor = .{ .r = 28, .g = 12, .b = 16, .a = 255 },
             .accent = .{ .r = 240, .g = 140, .b = 60, .a = 255 },
         },
-        else => .{ // Silicon Ascent — slate/violet walls, ice-blue accents
+        3 => .{ // Silicon Ascent — slate/violet walls, ice-blue accents
             .wall = .{ .r = 34, .g = 32, .b = 52, .a = 255 },
             .floor = .{ .r = 20, .g = 18, .b = 34, .a = 255 },
             .accent = .{ .r = 150, .g = 200, .b = 240, .a = 255 },
+        },
+        else => .{ // The Rollback - warm brown walls, gold accents
+            .wall = .{ .r = 50, .g = 36, .b = 24, .a = 255 },
+            .floor = .{ .r = 30, .g = 21, .b = 14, .a = 255 },
+            .accent = .{ .r = 240, .g = 190, .b = 90, .a = 255 },
         },
     };
 }
@@ -110,7 +115,7 @@ fn lightSignal(time: f32, seed: i32, index: i32, chaos: bool, speed: f32) f32 {
 }
 
 pub const ServerRoom = struct {
-    variant: u8, // = current level (0..3): selects palette + decor
+    variant: u8, // = current level (0..4): selects palette + decor
     pm_x: f32, // PM's x in room space; y is fixed on the floor
     pm_vx: f32,
     facing_right: bool,
@@ -330,7 +335,7 @@ pub const ServerRoom = struct {
                     }
                 }
             },
-            else => {
+            3 => {
                 // Silicon Ascent — a relay mast with a blinking beacon.
                 const x: i32 = 418;
                 const y: i32 = 88;
@@ -341,6 +346,29 @@ pub const ServerRoom = struct {
                     rl.drawCircle(x + 28, y + 8, 13, withAlpha(pal.accent, 70));
                 }
                 rl.drawRectangle(x + 24, y + 4, 9, 9, if (beacon_on) pal.accent else term_dim);
+            },
+            else => {
+                // The Rollback - the commit history on a wall screen: main, and a branch
+                // that was merged back in.
+                const x: i32 = 408;
+                const y: i32 = 96;
+                rl.drawRectangle(x, y, 84, 124, .{ .r = 70, .g = 56, .b = 42, .a = 255 });
+                rl.drawRectangle(x + 4, y + 4, 76, 116, .{ .r = 14, .g = 12, .b = 12, .a = 255 });
+                const branch = rl.Color{ .r = 98, .g = 190, .b = 170, .a = 255 };
+                const main_x: f32 = @floatFromInt(x + 28);
+                const top: f32 = @floatFromInt(y + 16);
+                rl.drawLineEx(.{ .x = main_x, .y = top }, .{ .x = main_x, .y = top + 92 }, 3, withAlpha(pal.accent, 150));
+                rl.drawLineEx(.{ .x = main_x, .y = top + 23 }, .{ .x = main_x + 28, .y = top + 46 }, 3, withAlpha(branch, 150));
+                rl.drawLineEx(.{ .x = main_x + 28, .y = top + 46 }, .{ .x = main_x, .y = top + 69 }, 3, withAlpha(branch, 150));
+                for (0..6) |i| {
+                    const merged = i == 5;
+                    const cx = main_x + @as(f32, if (merged) 28 else 0);
+                    const cy = top + (if (merged) @as(f32, 46) else @as(f32, @floatFromInt(i)) * 23);
+                    const lit = lightSignal(time, 11, @intCast(i), chaos, 2.5) >= 0.5;
+                    const color = if (merged) branch else pal.accent;
+                    if (lit) rl.drawCircleV(.{ .x = cx, .y = cy }, 9, withAlpha(color, 70));
+                    rl.drawCircleV(.{ .x = cx, .y = cy }, 5, if (lit) color else withAlpha(color, 110));
+                }
             },
         }
     }
@@ -390,13 +418,14 @@ pub const ServerRoom = struct {
     }
 
     /// What the new upgrade does, shown while PM is at the kiosk that installed it.
-    /// Hack is the one upgrade with a control of its own, so its card names it.
+    /// Hack and Force Push have controls of their own, so their cards name them.
     fn renderResultCard(self: *const Self, has_gamepad: bool) void {
         const disk = self.disk orelse return;
         if (self.install_state != .done or !self.inKioskZone()) return;
 
         const w: i32 = 420;
-        const h: i32 = if (disk == .hack) 112 else 84;
+        const has_control = disk == .hack or disk == .force_push;
+        const h: i32 = if (has_control) 112 else 84;
         const cx: i32 = config.SCREEN_WIDTH / 2;
         const x = cx - w / 2;
         const y: i32 = 110;
@@ -413,6 +442,13 @@ pub const ServerRoom = struct {
                 "Tap a highlighted platform to hack it"
             else
                 std.fmt.bufPrintZ(&buf, "Press {s} to hack", .{controls.getActionPrompt(.hack, has_gamepad)}) catch "";
+            drawCenteredText(control, cx, y + 80, 20, config.HUD_COLOR);
+        } else if (disk == .force_push) {
+            var buf: [96]u8 = undefined;
+            const control = if (touch.isActive())
+                "Swipe down in mid-air"
+            else
+                std.fmt.bufPrintZ(&buf, "Press {s} in mid-air", .{controls.getActionPrompt(.slam, has_gamepad)}) catch "";
             drawCenteredText(control, cx, y + 80, 20, config.HUD_COLOR);
         }
     }
@@ -565,6 +601,7 @@ fn testInput(submit: bool) controls.FrameInput {
         .pause_pressed = false,
         .restart_pressed = false,
         .hack_pressed = false,
+        .slam_pressed = false,
         .has_gamepad = false,
         .gamepad_name = null,
     };

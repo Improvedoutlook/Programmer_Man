@@ -11,6 +11,7 @@ middle of the hitbox on column 36. bug_sprite.zig has to agree with this layout:
     row 3  beetle charging x6, squashed
     row 4  charging x6 with a cracked shell
     row 5  cracked beetle on its back x4, then the same four flashing white
+    row 6  heisenbug: walk x6, airborne, squashed
 
 Needs Pillow.
 """
@@ -23,7 +24,7 @@ from PIL import Image
 
 from sprite_kit import INK, Canvas, finish
 
-WIDTH, HEIGHT, COLUMNS, ROWS = 72, 56, 8, 6
+WIDTH, HEIGHT, COLUMNS, ROWS = 72, 56, 8, 7
 CENTER, GROUND = 36.0, 52.0
 OUT = Path(__file__).resolve().parent.parent / "assets" / "sprites" / "bugs.png"
 
@@ -35,13 +36,16 @@ GREEN_LEG = ((26, 74, 46), (58, 138, 66), (128, 208, 98))
 CRACKED = ((84, 82, 28), (152, 152, 54), (224, 222, 112))
 CRACKED_LEG = ((74, 74, 30), (128, 130, 52), (196, 198, 96))
 WHITE = ((206, 226, 226), (240, 250, 248), (255, 255, 255))
+PURPLE = ((66, 30, 112), (142, 74, 206), (214, 158, 255))
+PURPLE_LEG = ((58, 30, 96), (112, 62, 168), (178, 128, 232))
+IRIS = ((150, 84, 12), (255, 196, 52), (255, 240, 168))
 BELLY = ((112, 122, 78), (176, 194, 122), (222, 234, 172))
 HORN = ((120, 84, 40), (206, 160, 82), (252, 224, 150))
 CYAN = ((40, 170, 214), (112, 236, 255), (232, 255, 255))
 ANGRY = ((176, 16, 24), (255, 62, 48), (255, 206, 150))
 FLESH = (244, 150, 110)
 
-RED_RIM, GREEN_RIM = (255, 150, 110), (150, 240, 150)
+RED_RIM, GREEN_RIM, PURPLE_RIM = (255, 150, 110), (150, 240, 150), (214, 176, 255)
 
 
 class Critter:
@@ -149,6 +153,32 @@ def red_bug(phase=0.0, air=False):
     return finish(k.c, PALETTE, RED_RIM)
 
 
+def heisenbug(phase=0.0, air=False):
+    """A round body that is mostly one big watching eye."""
+    k = Critter(tilt=8 if air else 0, lift=5 if air else 0.8 * abs(math.sin(phase * 2 * math.pi)))
+    sway = math.sin(phase * 2 * math.pi)
+    hips = [(-9, 8, -6), (-1, 7, 0), (7, 8, 6)]
+    legs(k, [(f + 1, u + 1, r) for f, u, r in hips], PURPLE_LEG, phase, 3.2, 3, True, air)
+    k.stroke([(4, 24), (6, 30), (11, 33 + sway)], 0.8, 0.6, PURPLE[1], ink=0.6)
+    # Tail spikes, like the lobes of a wave
+    for f, u, r in ((-19, 11, 3.0), (-14.5, 13, 5.6)):
+        k.blob(f, u, r, r * 1.15, PURPLE)
+    k.blob(-1, 15.5, 13.5, 12.5, PURPLE)
+    k.stroke([(-9.5, 8), (-12, 14), (-10, 21)], 0.7, 0.5, PURPLE[0])
+    # The eye, with a slit pupil that slides as it walks
+    k.oval(4.6, 16, 7.6, 7.8, INK, grow=0.9)
+    k.oval(4.6, 16, 7.6, 7.8, WHITE[1])
+    k.oval(6.4 + 0.5 * sway, 15.8, 5.0, 5.4, IRIS[1])
+    k.oval(6.4 + 0.5 * sway, 14.0, 3.4, 2.6, IRIS[0])
+    k.oval(7.2 + 0.5 * sway, 15.8, 1.6, 4.2, INK)
+    k.oval(4.4 + 0.5 * sway, 18.8, 1.3, 1.3, WHITE[2])
+    k.stroke([(-3.4, 23), (4, 25.4), (12, 22)], 1.3, 1.0, INK)
+    k.stroke([(-1, 26), (0, 32), (4 - sway, 36)], 0.8, 0.6, PURPLE[2], ink=0.6)
+    k.oval(4 - sway, 36, 1.5, 1.5, IRIS[1], grow=0.2)
+    legs(k, hips, PURPLE_LEG, phase, 3.2, 3, False, air)
+    return finish(k.c, HEISEN_PALETTE, PURPLE_RIM)
+
+
 def draw_shell(k, shell, cracked):
     """The domed wing cases: light ridges, the seam between them, and any damage."""
     f, u, rf, ru = -6, 8, 16.5, 18.2
@@ -222,7 +252,7 @@ def beetle(phase=0.0, cracked=False, air=False, rear=False, charge=False, back=F
     return finish(k.c, PALETTE, GREEN_RIM)
 
 
-def squashed(material, leg, rim, half):
+def squashed(material, leg, rim, half, palette=None):
     """Flattened on the spot, legs splayed and shell burst."""
     k = Critter()
     for side in (-1, 1):
@@ -237,10 +267,11 @@ def squashed(material, leg, rim, half):
     x = half * 0.72
     k.stroke([(x - 2, 3), (x + 2, 6.4)], 0.7, 0.7, CYAN[2])
     k.stroke([(x - 2, 6.4), (x + 2, 3)], 0.7, 0.7, CYAN[2])
-    return finish(k.c, PALETTE, rim)
+    return finish(k.c, palette or PALETTE, rim)
 
 
 PALETTE = [INK, FLESH] + [c for m in (RED, RED_LEG, GREEN, GREEN_LEG, CRACKED, CRACKED_LEG, WHITE, BELLY, HORN, CYAN, ANGRY) for c in m]
+HEISEN_PALETTE = [INK] + [c for m in (PURPLE, PURPLE_LEG, IRIS, WHITE, CYAN) for c in m]
 CYCLE = [i / 6 for i in range(6)]
 
 
@@ -251,6 +282,7 @@ def sheet_rows():
     yield [beetle(p, charge=True) for p in CYCLE] + [squashed(CRACKED, CRACKED_LEG, GREEN_RIM, 19)]
     yield [beetle(p, True, charge=True) for p in CYCLE]
     yield [beetle(i / 4, True, back=True, flash=flash) for flash in (False, True) for i in range(4)]
+    yield [heisenbug(p) for p in CYCLE] + [heisenbug(0.1, air=True), squashed(PURPLE, PURPLE_LEG, PURPLE_RIM, 16, HEISEN_PALETTE)]
 
 
 def main():

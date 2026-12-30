@@ -1,11 +1,13 @@
 //! Enemy module - Bug enemies that patrol and can be stomped.
 //!
-//! Two species share this module:
+//! Three species share this module:
 //!   * `.bug`    — the classic red bug. One stomp, 100 points.
 //!   * `.beetle` — the green armored beetle from the title art. Two stomps
 //!                 (the first only cracks its shell), 200 points, and a per
 //!                 instance behaviour picked in the level JSON: patrol, a
 //!                 much higher jump than a red bug, or a charge.
+//!   * `.heisenbug` - the purple one-eyed bug. One stomp, 300 points, but only
+//!                 while PM isn't looking: facing it makes it phase out.
 
 const std = @import("std");
 const rl = @import("raylib");
@@ -28,6 +30,20 @@ pub const BugState = enum {
     /// Hurled off a hacked platform: flies up and away, harmless, then is gone.
     launched,
     dead,
+};
+
+/// What enemies know about PM: where his feet are and which way he is looking.
+pub const Watcher = struct {
+    x: f32,
+    y: f32,
+    facing_right: bool = true,
+
+    /// Far from every level, so nothing reacts to him.
+    pub const nowhere = Watcher{ .x = -10000, .y = -10000 };
+
+    pub fn of(player: *const Player) Watcher {
+        return .{ .x = player.x, .y = player.y, .facing_right = player.facing_right };
+    }
 };
 
 /// Phases of the charger AI. A charger patrols until the player enters its
@@ -71,6 +87,8 @@ pub const Bug = struct {
     hit_flash_timer: f32,
     charge_phase: ChargePhase,
     charge_timer: f32,
+    /// Heisenbug only: 0 is solid, 1 is fully phased out.
+    phase: f32,
 
     const Self = @This();
 
@@ -99,7 +117,7 @@ pub const Bug = struct {
             .jump_timer = initial_jump_timer,
             .on_ground = true,
             .hp = switch (kind) {
-                .bug => 1,
+                .bug, .heisenbug => 1,
                 .beetle => config.BEETLE_HITS_TO_KILL,
             },
             .armor_cracked = false,
@@ -107,6 +125,7 @@ pub const Bug = struct {
             .hit_flash_timer = 0,
             .charge_phase = .idle,
             .charge_timer = 0,
+            .phase = 0,
         };
     }
 
@@ -118,6 +137,7 @@ pub const Bug = struct {
         return switch (kind) {
             .bug => config.BUG_WIDTH,
             .beetle => config.BEETLE_WIDTH,
+            .heisenbug => config.HEISENBUG_WIDTH,
         };
     }
 
@@ -125,27 +145,37 @@ pub const Bug = struct {
         return switch (kind) {
             .bug => config.BUG_HEIGHT,
             .beetle => config.BEETLE_HEIGHT,
+            .heisenbug => config.HEISENBUG_HEIGHT,
         };
     }
 
     fn jumpIntervalMin(kind: BugKind) f32 {
         return switch (kind) {
-            .bug => config.JUMPER_INTERVAL_MIN,
+            .bug, .heisenbug => config.JUMPER_INTERVAL_MIN,
             .beetle => config.BEETLE_JUMP_INTERVAL_MIN,
         };
     }
 
     fn jumpIntervalMax(kind: BugKind) f32 {
         return switch (kind) {
-            .bug => config.JUMPER_INTERVAL_MAX,
+            .bug, .heisenbug => config.JUMPER_INTERVAL_MAX,
             .beetle => config.BEETLE_JUMP_INTERVAL_MAX,
         };
     }
 
     fn jumpVelocity(self: *const Self) f32 {
         return switch (self.kind) {
-            .bug => config.JUMPER_JUMP_VELOCITY,
+            .bug, .heisenbug => config.JUMPER_JUMP_VELOCITY,
             .beetle => config.BEETLE_JUMP_VELOCITY,
+        };
+    }
+
+    /// Walking speed before a level's own multiplier.
+    pub fn baseSpeed(kind: BugKind) f32 {
+        return switch (kind) {
+            .bug => config.BUG_WALK_SPEED,
+            .beetle => config.BEETLE_WALK_SPEED,
+            .heisenbug => config.HEISENBUG_WALK_SPEED,
         };
     }
 
@@ -162,6 +192,7 @@ pub const Bug = struct {
         return switch (self.kind) {
             .bug => config.POINTS_PER_STOMP,
             .beetle => config.POINTS_PER_BEETLE,
+            .heisenbug => config.POINTS_PER_HEISENBUG,
         };
     }
 
@@ -185,13 +216,13 @@ pub const Bug = struct {
     // Update
     // ------------------------------------------------------------------
 
-    pub fn update(self: *Self, dt: f32, tilemap: *const Tilemap, player_x: f32, player_y: f32) void {
+    pub fn update(self: *Self, dt: f32, tilemap: *const Tilemap, watcher: Watcher) void {
         if (!self.active) return;
 
         if (self.hit_flash_timer > 0) self.hit_flash_timer -= dt;
 
         switch (self.state) {
-            .walking => self.updateWalking(dt, tilemap, player_x, player_y),
+            .walking => self.updateWalking(dt, tilemap, watcher),
             .stunned => self.updateStunned(dt, tilemap),
             .dying => self.updateDying(dt),
             .launched => self.updateLaunched(dt),
@@ -236,17 +267,20 @@ pub const Bug = struct {
         }
     }
 
-    fn updateWalking(self: *Self, dt: f32, tilemap: *const Tilemap, player_x: f32, player_y: f32) void {
+    fn updateWalking(self: *Self, dt: f32, tilemap: *const Tilemap, watcher: Watcher) void {
         self.applyGravity(dt, tilemap);
 
-        switch (self.ai) {
+        var stalking = false;
+        if (self.kind == .heisenbug) {
+            stalking = self.updateHeisenbug(dt, watcher);
+        } else switch (self.ai) {
             // Jumper AI: attempt an intermittent jump when on ground
             .jumper => {
                 self.setSpeed(self.patrolSpeed());
                 self.attemptJump(dt, tilemap);
             },
             // Charger AI owns vx while winding up and dashing.
-            .charger => self.updateCharge(dt, player_x, player_y),
+            .charger => self.updateCharge(dt, watcher.x, watcher.y),
             .walker => self.setSpeed(self.patrolSpeed()),
         }
 
@@ -283,7 +317,8 @@ pub const Bug = struct {
             // A charge that runs into a wall or a ledge ends there — the beetle
             // slams to a stop and has to wind up again.
             if (self.charge_phase == .charging) self.endCharge();
-            self.turnAround();
+            // A stalker waits at the edge instead, still facing PM.
+            if (stalking) self.vx = 0 else self.turnAround();
         } else {
             // Move to new position
             self.x = new_x;
@@ -325,6 +360,52 @@ pub const Bug = struct {
             self.state = .dead;
             self.active = false;
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Heisenbug
+    // ------------------------------------------------------------------
+
+    /// Phased out: PM and the bug pass right through each other.
+    pub fn isPhased(self: *const Self) bool {
+        return self.phase >= 0.5;
+    }
+
+    fn isObserved(self: *const Self, watcher: Watcher) bool {
+        const dx = self.x - watcher.x;
+        if (@abs(dx) > config.HEISENBUG_SIGHT_X or @abs(self.y - watcher.y) > config.HEISENBUG_SIGHT_Y) return false;
+        return if (watcher.facing_right) dx > 0 else dx < 0;
+    }
+
+    fn touches(self: *const Self, watcher: Watcher) bool {
+        return @abs(self.x - watcher.x) < (self.width() + config.PLAYER_WIDTH) / 2 and
+            self.y - self.height() < watcher.y and watcher.y - config.PLAYER_HEIGHT < self.y;
+    }
+
+    /// Phase in or out, and pick a speed. Returns whether it is creeping up on PM.
+    fn updateHeisenbug(self: *Self, dt: f32, watcher: Watcher) bool {
+        const step = dt / config.HEISENBUG_PHASE_TIME;
+        if (self.isObserved(watcher)) {
+            self.phase = @min(self.phase + step, 1);
+        } else {
+            const next = @max(self.phase - step, 0);
+            // It can't turn solid inside PM: that would be a hit he had no way to avoid.
+            if (!(self.isPhased() and next < 0.5 and self.touches(watcher))) self.phase = next;
+        }
+        if (self.phase > 0) {
+            self.vx = 0;
+            return false;
+        }
+
+        const dx = watcher.x - self.x;
+        if (@abs(dx) > config.HEISENBUG_SIGHT_X or @abs(watcher.y - self.y) > config.HEISENBUG_STALK_VERTICAL) {
+            self.setSpeed(self.walk_speed);
+            return false;
+        }
+        // Right under PM it holds still, rather than turning back and forth.
+        if (@abs(dx) > 4) self.facing_right = dx > 0;
+        self.setSpeed(if (@abs(dx) > 4) self.walk_speed else 0);
+        return true;
     }
 
     // ------------------------------------------------------------------
@@ -486,6 +567,7 @@ pub const Bug = struct {
         }
 
         self.state = .dying;
+        self.phase = 0;
         self.death_timer = 0;
         self.vx = 0;
         self.vy = 0;
@@ -501,6 +583,7 @@ pub const Bug = struct {
     pub fn launch(self: *Self, drift: f32) void {
         self.hp = 0;
         self.state = .launched;
+        self.phase = 0;
         self.death_timer = 0;
         self.on_ground = false;
         self.vx = drift;
@@ -520,6 +603,11 @@ pub const Bug = struct {
         const tick = self.anim_frame;
         const cracked = self.armor_cracked;
         return switch (self.kind) {
+            .heisenbug => switch (self.state) {
+                .dying, .dead => .heisenbug_squashed,
+                .launched => .heisenbug_airborne,
+                .walking, .stunned => if (self.on_ground) .{ .heisenbug_walk = tick } else .heisenbug_airborne,
+            },
             .bug => switch (self.state) {
                 .dying, .dead => .bug_squashed,
                 .launched => .bug_airborne,
@@ -545,7 +633,11 @@ pub const Bug = struct {
     pub fn render(self: *const Self, texture: ?rl.Texture2D) void {
         if (!self.active) return;
         const tex = texture orelse {
-            rl.drawRectangleRec(self.getRect(), if (self.kind == .bug) config.BUG_COLOR else config.BEETLE_COLOR);
+            rl.drawRectangleRec(self.getRect(), switch (self.kind) {
+                .bug => config.BUG_COLOR,
+                .beetle => config.BEETLE_COLOR,
+                .heisenbug => config.HEISENBUG_COLOR,
+            });
             return;
         };
         if (self.state == .launched) return self.renderLaunched(tex);
@@ -559,6 +651,13 @@ pub const Bug = struct {
         if (self.state == .dying) { // fade out over the second half
             const left = std.math.clamp(2.0 * (1.0 - self.death_timer / DYING_TIME), 0.0, 1.0);
             tint.a = @intFromFloat(255.0 * left);
+        } else if (self.phase > 0) {
+            // Two faint copies drifting apart: it is in both places at once.
+            tint.a = @intFromFloat(255.0 + (config.HEISENBUG_GHOST_ALPHA - 255.0) * self.phase);
+            const time: f32 = @floatCast(rl.getTime());
+            const drift = self.phase * (3.0 + 2.0 * @sin(time * 7.0));
+            bug_sprite.draw(tex, self.spritePose(), .{ .x = feet.x - drift, .y = feet.y }, self.facing_right, tint);
+            feet.x += drift;
         }
         bug_sprite.draw(tex, self.spritePose(), feet, self.facing_right, tint);
     }
@@ -621,10 +720,22 @@ pub const BugManager = struct {
         self.count += 1;
     }
 
-    pub fn update(self: *Self, dt: f32, tilemap: *const Tilemap, player_x: f32, player_y: f32) void {
+    pub fn update(self: *Self, dt: f32, tilemap: *const Tilemap, watcher: Watcher) void {
         for (0..self.count) |i| {
-            self.bugs[i].update(dt, tilemap, player_x, player_y);
+            self.bugs[i].update(dt, tilemap, watcher);
         }
+    }
+
+    /// The Force Push shock wave, spreading along the ground from PM's feet. It hits like
+    /// an ordinary stomp, but phasing out is no defense. Returns the points scored.
+    pub fn shockwave(self: *Self, x: f32, y: f32) i32 {
+        var points: i32 = 0;
+        for (self.bugs[0..self.count]) |*bug| {
+            if (!bug.active or bug.state != .walking) continue;
+            if (@abs(bug.x - x) > config.SHOCKWAVE_RANGE or @abs(bug.y - y) > config.SHOCKWAVE_HEIGHT) continue;
+            if (bug.stomp(false) == .destroyed) points += bug.pointValue();
+        }
+        return points;
     }
 
     /// Resolve player/bug overlaps for this frame. Returns true if the player
@@ -656,7 +767,7 @@ pub const BugManager = struct {
             var bug = &self.bugs[i];
             // A stunned beetle is inert: it cannot be re-stomped while on its
             // back and it cannot hurt the player either.
-            if (!bug.active or bug.state != .walking) continue;
+            if (!bug.active or bug.state != .walking or bug.isPhased()) continue;
 
             const bug_rect = bug.getRect();
             if (!rl.checkCollisionRecs(player_rect, bug_rect)) continue;
@@ -750,12 +861,12 @@ test "a launched enemy flies off, hurts nobody, and counts until it is gone" {
     try std.testing.expectEqual(@as(f32, 100), player.vy);
 
     var elapsed: f32 = 0;
-    while (elapsed < config.HACK_LAUNCH_TIME - 0.1) : (elapsed += dt) bugs.update(dt, &tilemap, 0, 0);
+    while (elapsed < config.HACK_LAUNCH_TIME - 0.1) : (elapsed += dt) bugs.update(dt, &tilemap, Watcher.nowhere);
     try std.testing.expectEqual(@as(usize, 1), bugs.getActiveCount());
     try std.testing.expect(beetle.y < start_y - 900);
     try std.testing.expect(beetle.x > player.x);
 
-    while (elapsed < config.HACK_LAUNCH_TIME + 0.1) : (elapsed += dt) bugs.update(dt, &tilemap, 0, 0);
+    while (elapsed < config.HACK_LAUNCH_TIME + 0.1) : (elapsed += dt) bugs.update(dt, &tilemap, Watcher.nowhere);
     try std.testing.expectEqual(@as(usize, 0), bugs.getActiveCount());
 }
 
@@ -816,7 +927,7 @@ test "being knocked back never stomps the enemy that did it" {
             var hopped = false;
             for (0..60) |_| {
                 player.update(dt, &tilemap);
-                bugs.update(dt, &tilemap, player.x, player.y);
+                bugs.update(dt, &tilemap, Watcher.of(&player));
                 _ = bugs.checkPlayerCollision(&player, dt);
                 if (player.vy < -50) hopped = true;
                 try std.testing.expect(bug.state == .walking);
@@ -842,4 +953,109 @@ test "each beetle warning has its own look" {
     try std.testing.expect(beetle.spritePose().beetle_walk.cracked);
     _ = beetle.stomp(false);
     try std.testing.expect(beetle.spritePose() == .beetle_squashed);
+}
+
+/// A heisenbug on a long floor, and PM standing `offset` pixels to its right.
+const HeisenScene = struct {
+    tilemap: Tilemap,
+    bugs: BugManager,
+    player: Player,
+
+    const dt: f32 = 1.0 / 60.0;
+
+    fn init(offset: f32) HeisenScene {
+        var scene = HeisenScene{ .tilemap = Tilemap.initDefault(), .bugs = BugManager.init(), .player = Player.init() };
+        for (0..config.TILES_X) |x| scene.tilemap.setTile(@intCast(x), 21, .solid);
+        scene.bugs.spawn(20, 20, true, config.HEISENBUG_WALK_SPEED, .walker, .heisenbug);
+        scene.player.x = scene.bugs.bugs[0].x + offset;
+        scene.player.y = 21 * config.TILE_SIZE;
+        return scene;
+    }
+
+    fn wait(self: *HeisenScene, seconds: f32) void {
+        var elapsed: f32 = 0;
+        while (elapsed < seconds) : (elapsed += dt) {
+            self.bugs.update(dt, &self.tilemap, Watcher.of(&self.player));
+            _ = self.bugs.checkPlayerCollision(&self.player, dt);
+        }
+    }
+};
+
+test "a heisenbug freezes and phases out while PM faces it, and stalks him when he doesn't" {
+    var scene = HeisenScene.init(120);
+    const bug = &scene.bugs.bugs[0];
+
+    scene.player.facing_right = false;
+    scene.wait(0.5);
+    const frozen_at = bug.x;
+    try std.testing.expect(bug.isPhased());
+    scene.wait(1);
+    try std.testing.expectEqual(frozen_at, bug.x);
+
+    // Dropping onto it does nothing while it is phased out.
+    scene.player.x = bug.x + 1;
+    scene.player.y = bug.getRect().y + 2;
+    scene.player.vy = 200;
+    _ = scene.bugs.checkPlayerCollision(&scene.player, HeisenScene.dt);
+    try std.testing.expect(bug.state == .walking);
+
+    // Back turned, it creeps up and bites.
+    scene = HeisenScene.init(120);
+    scene.player.facing_right = true;
+    scene.wait(1);
+    try std.testing.expect(!bug.isPhased());
+    try std.testing.expect(bug.x > frozen_at + 40);
+    scene.wait(2);
+    try std.testing.expectEqual(config.BASE_HEALTH - 1, scene.player.health);
+}
+
+test "a heisenbug can be stomped by a PM who looks away, and never turns solid inside him" {
+    var scene = HeisenScene.init(5);
+    const bug = &scene.bugs.bugs[0];
+    bug.phase = 1;
+    scene.player.facing_right = false;
+    scene.wait(0.5);
+    scene.player.facing_right = true; // turns around while standing in it
+    scene.wait(2);
+    try std.testing.expect(bug.isPhased());
+    try std.testing.expectEqual(config.BASE_HEALTH, scene.player.health);
+
+    scene.player.x = bug.x + 60; // steps clear, back still turned
+    scene.wait(0.3);
+    try std.testing.expect(!bug.isPhased());
+    scene.player.x = bug.x + 8;
+    scene.player.y = bug.getRect().y + 2;
+    scene.player.vy = 200;
+    _ = scene.bugs.checkPlayerCollision(&scene.player, HeisenScene.dt);
+    try std.testing.expect(bug.state == .dying);
+    try std.testing.expectEqual(config.POINTS_PER_HEISENBUG, scene.player.score);
+}
+
+test "a stalking heisenbug stops at a ledge" {
+    var scene = HeisenScene.init(200);
+    for (26..config.TILES_X) |x| scene.tilemap.setTile(@intCast(x), 21, .empty);
+    scene.wait(6);
+    const bug = &scene.bugs.bugs[0];
+    try std.testing.expect(bug.on_ground);
+    try std.testing.expect(bug.facing_right);
+    try std.testing.expect(bug.x > 24 * config.TILE_SIZE and bug.x < 26 * config.TILE_SIZE);
+}
+
+test "a shock wave hits every kind of bug on the same floor and nothing else" {
+    var bugs = BugManager.init();
+    bugs.spawn(18, 20, true, 0, .walker, .bug);
+    bugs.spawn(22, 20, true, 0, .walker, .heisenbug);
+    bugs.spawn(23, 20, true, 0, .walker, .beetle);
+    bugs.spawn(20, 17, true, 0, .walker, .bug); // a platform above
+    bugs.spawn(30, 20, true, 0, .walker, .bug); // out of range
+    bugs.bugs[1].phase = 1; // no defense
+
+    const points = config.POINTS_PER_STOMP + config.POINTS_PER_HEISENBUG;
+    try std.testing.expectEqual(points, bugs.shockwave(20 * 16, 21 * 16));
+    try std.testing.expect(bugs.bugs[2].state == .stunned);
+    try std.testing.expect(bugs.bugs[3].state == .walking);
+    try std.testing.expect(bugs.bugs[4].state == .walking);
+
+    bugs.bugs[2].state = .walking; // back up, with its shell cracked
+    try std.testing.expectEqual(config.POINTS_PER_BEETLE, bugs.shockwave(20 * 16, 21 * 16));
 }

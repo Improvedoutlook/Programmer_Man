@@ -24,9 +24,21 @@ pub const Action = enum {
     pause,
     restart,
     hack,
+    slam,
+};
+
+/// Input for menus, kept apart from the gameplay bindings (Up is a jump in play).
+pub const MenuInput = struct {
+    step: i32 = 0, // -1 up, 1 down: one per press, or per push of the stick
+    confirm: bool = false,
+    back: bool = false,
+    submit: bool = false, // the Confirm binding alone, never a touch gesture
+    pointer: ?rl.Vector2 = null, // the mouse, if it moved or clicked, or a new finger
+    pointer_pressed: bool = false,
 };
 
 pub const FrameInput = struct {
+    menu: MenuInput = .{},
     move_x: f32,
     jump_pressed: bool,
     jump_down: bool,
@@ -35,6 +47,7 @@ pub const FrameInput = struct {
     pause_pressed: bool,
     restart_pressed: bool,
     hack_pressed: bool,
+    slam_pressed: bool,
     has_gamepad: bool,
     gamepad_name: ?[:0]const u8,
 };
@@ -53,6 +66,7 @@ const pause_keys = [_]rl.KeyboardKey{ .escape, .p };
 const restart_keys = [_]rl.KeyboardKey{.r};
 // Not F: the web page uses it for fullscreen.
 const hack_keys = [_]rl.KeyboardKey{ .q, .h };
+const slam_keys = [_]rl.KeyboardKey{ .s, .down };
 
 const move_left_buttons = [_]rl.GamepadButton{.left_face_left};
 const move_right_buttons = [_]rl.GamepadButton{.left_face_right};
@@ -66,6 +80,7 @@ const submit_buttons = [_]rl.GamepadButton{.right_face_left};
 const pause_buttons = [_]rl.GamepadButton{.middle_right};
 const restart_buttons = [_]rl.GamepadButton{.right_face_left};
 const hack_buttons = [_]rl.GamepadButton{.right_face_up};
+const slam_buttons = [_]rl.GamepadButton{ .right_face_right, .left_face_down };
 const supplemental_gamepad_mappings = @embedFile("gamecontrollerdb.txt");
 
 var initialized = false;
@@ -102,11 +117,16 @@ const CONNECT_GRACE_FRAMES: u8 = 10;
 
 // XInput / Xbox controller raw button indices (standard layout)
 const RAW_A: usize = 0;
+const RAW_B: usize = 1;
 const RAW_X: usize = 2;
 const RAW_Y: usize = 3;
 const RAW_START: usize = 7;
 const RAW_HAT_LEFT: u8 = 8;
 const RAW_HAT_RIGHT: u8 = 2;
+const RAW_HAT_DOWN: u8 = 4;
+const RAW_HAT_UP: u8 = 1;
+
+var menu_direction: i32 = 0; // which way up/down was held last frame
 
 pub fn init() void {
     if (initialized) return;
@@ -145,9 +165,12 @@ pub fn poll() FrameInput {
         .pause_pressed = isActionPressed(.pause, gamepad),
         .restart_pressed = isActionPressed(.restart, gamepad),
         .hack_pressed = isActionPressed(.hack, gamepad),
+        .slam_pressed = isActionPressed(.slam, gamepad),
         .has_gamepad = gamepad != null,
         .gamepad_name = if (gamepad) |info| info.name else null,
     };
+
+    input.menu = readMenuInput(gamepad, input.submit_pressed);
 
     // Merge on-screen touch controls (web only). The JUMP button doubles as
     // "submit" so a touch player can confirm the PR by jumping into the terminal;
@@ -165,9 +188,89 @@ pub fn poll() FrameInput {
         }
         if (touch.isPausePressed()) input.pause_pressed = true;
         if (touch.isHackPressed()) input.hack_pressed = true;
+        if (touch.isSlamPressed()) input.slam_pressed = true;
     }
 
     return input;
+}
+
+fn readMenuInput(gamepad: ?GamepadInfo, submit: bool) MenuInput {
+    var menu = MenuInput{ .submit = submit };
+    menu.confirm = submit or rl.isKeyPressed(.space);
+    menu.back = rl.isKeyPressed(.escape) or rl.isKeyPressed(.p) or rl.isKeyPressed(.backspace);
+
+    var axis: f32 = 0;
+    if (rl.isKeyDown(.up) or rl.isKeyDown(.w)) axis -= 1;
+    if (rl.isKeyDown(.down) or rl.isKeyDown(.s)) axis += 1;
+
+    if (gamepad) |info| {
+        if (gamepad_connect_grace == 0) {
+            for ([_]rl.GamepadButton{ .right_face_down, .middle_right }) |button| {
+                if (rl.isGamepadButtonPressed(info.index, button)) menu.confirm = true;
+            }
+            if (rl.isGamepadButtonPressed(info.index, .right_face_right)) menu.back = true;
+            if (rl.isGamepadButtonDown(info.index, .left_face_up)) axis -= 1;
+            if (rl.isGamepadButtonDown(info.index, .left_face_down)) axis += 1;
+            axis += rl.getGamepadAxisMovement(info.index, .left_y);
+            if (use_raw_fallback) {
+                if (raw_hat_cur & RAW_HAT_UP != 0) axis -= 1;
+                if (raw_hat_cur & RAW_HAT_DOWN != 0) axis += 1;
+                if (isRawActionPressed(.jump)) menu.confirm = true;
+                if (raw_btn_cur[RAW_B] != 0 and raw_btn_prev[RAW_B] == 0) menu.back = true;
+            }
+        }
+    }
+    menu.step = menuStep(axis, &menu_direction);
+
+    if (touch.isActive()) {
+        // Browsers also report a finger as the mouse, so once there is touch, go by that alone.
+        menu.pointer = touch.tapPosition();
+        menu.pointer_pressed = menu.pointer != null;
+    } else {
+        const moved = rl.getMouseDelta();
+        menu.pointer_pressed = rl.isMouseButtonPressed(.left);
+        if (menu.pointer_pressed or moved.x != 0 or moved.y != 0) menu.pointer = mouseInGame();
+    }
+    return menu;
+}
+
+/// One step for each new push in a direction; holding it does not repeat.
+fn menuStep(axis: f32, held: *i32) i32 {
+    const direction: i32 = if (axis > 0.5) 1 else if (axis < -0.5) -1 else 0;
+    defer held.* = direction;
+    return if (direction != held.*) direction else 0;
+}
+
+/// The mouse in the game's 800x600 space.
+fn mouseInGame() rl.Vector2 {
+    const mouse = rl.getMousePosition();
+    if (is_web) return mouse; // the page scales the canvas, and its mouse with it
+    return windowToGame(mouse, @floatFromInt(rl.getScreenWidth()), @floatFromInt(rl.getScreenHeight()));
+}
+
+/// Undo the scaling and letterboxing main.zig fits the game into its window with.
+fn windowToGame(p: rl.Vector2, window_w: f32, window_h: f32) rl.Vector2 {
+    const game_w: f32 = @floatFromInt(config.GAME_WIDTH);
+    const game_h: f32 = @floatFromInt(config.GAME_HEIGHT);
+    const scale = @min(window_w / game_w, window_h / game_h);
+    return .{
+        .x = (p.x - (window_w - game_w * scale) / 2) / scale,
+        .y = (p.y - (window_h - game_h * scale) / 2) / scale,
+    };
+}
+
+test "menus step once per push" {
+    var held: i32 = 0;
+    const axis = [_]f32{ 0, 0.3, 0.9, 1, 0, 1, -1, -1, 0 };
+    const steps = [_]i32{ 0, 0, 1, 0, 0, 1, -1, 0, 0 };
+    for (axis, steps) |a, step| try std.testing.expectEqual(step, menuStep(a, &held));
+}
+
+test "the mouse is found through the letterbox" {
+    // 1600x900 fits the game at 1.5x, 1200 wide, with 200 of black on either side.
+    const p = windowToGame(.{ .x = 200 + 150, .y = 300 }, 1600, 900);
+    try std.testing.expectApproxEqAbs(@as(f32, 100), p.x, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 200), p.y, 0.01);
 }
 
 pub fn getConnectedGamepadName() ?[:0]const u8 {
@@ -186,6 +289,7 @@ pub fn getActionPrompt(action: Action, has_gamepad: bool) [:0]const u8 {
         .pause => if (has_gamepad) "P, ESC, or Start" else "P or ESC",
         .restart => if (has_gamepad) "R or X / Square" else "R",
         .hack => if (has_gamepad) "Q, H, or Y / Triangle" else "Q or H",
+        .slam => if (has_gamepad) "S, Down, or B / Circle" else "S or Down",
         .move_left, .move_right => if (has_gamepad) "A, D, arrows, d-pad, or left stick" else "A, D, or arrows",
     };
 }
@@ -223,8 +327,10 @@ const shared_reference = [_]ReferenceEntry{
     .{ .row = .{ .label = "Double Jump", .keyboard = "jump again in mid-air", .pad = "A / Cross again" } },
     .{ .row = .{ .label = "Run", .keyboard = "hold Shift", .pad = "hold X / Square" } },
     .{ .row = .{ .label = "Hack", .keyboard = "Q / H", .pad = "Y / Triangle" } },
+    .{ .row = .{ .label = "Force Push", .keyboard = "S / Down in mid-air", .pad = "B / Circle or d-pad" } },
     .{ .row = .{ .label = "Confirm", .keyboard = "Enter / E", .pad = "X / Square" } },
     .{ .row = .{ .label = "Pause", .keyboard = "Esc / P", .pad = "Start" } },
+    .{ .row = .{ .label = "Level select", .keyboard = "Enter / E while paused", .pad = "X / Square" } },
     .{ .row = .{ .label = "Restart", .keyboard = "R", .pad = "X / Square" } },
     .{ .row = .{ .label = "Speed up credits", .keyboard = "hold Space / W / Up", .pad = "hold A / Cross" } },
     .{ .gap = 8 },
@@ -232,6 +338,7 @@ const shared_reference = [_]ReferenceEntry{
     .{ .note = "Confirm opens the Server Room door and submits the PR at the terminal." },
     .{ .note = "Hack launches the bugs off a marked platform. Needs the Level 3 upgrade." },
     .{ .note = "Double Jump needs the Level 4 upgrade." },
+    .{ .note = "Force Push slams down and shakes nearby bugs. Needs the Level 5 upgrade." },
 };
 
 const web_reference = [_]ReferenceEntry{
@@ -242,6 +349,7 @@ const web_reference = [_]ReferenceEntry{
     .{ .row = .{ .label = "Move", .keyboard = "hold and swipe left or right", .pad = "" } },
     .{ .row = .{ .label = "Run", .keyboard = "swipe further out", .pad = "" } },
     .{ .row = .{ .label = "Hack", .keyboard = "tap the highlighted platform", .pad = "" } },
+    .{ .row = .{ .label = "Force Push", .keyboard = "swipe down in mid-air", .pad = "" } },
     .{ .row = .{ .label = "Pause", .keyboard = "tap the top-right button", .pad = "" } },
     .{ .row = .{ .label = "Speed up credits", .keyboard = "hold anywhere", .pad = "" } },
     .{ .gap = 12 },
@@ -367,6 +475,7 @@ fn getBinding(action: Action) ButtonBinding {
         .pause => .{ .keys = pause_keys[0..], .buttons = pause_buttons[0..] },
         .restart => .{ .keys = restart_keys[0..], .buttons = restart_buttons[0..] },
         .hack => .{ .keys = hack_keys[0..], .buttons = hack_buttons[0..] },
+        .slam => .{ .keys = slam_keys[0..], .buttons = slam_buttons[0..] },
     };
 }
 
@@ -423,6 +532,7 @@ fn getRawButton(action: Action) ?usize {
         .run, .submit, .restart => RAW_X,
         .pause => RAW_START,
         .hack => RAW_Y,
+        .slam => RAW_B,
         .move_left, .move_right => null,
     };
 }
@@ -431,6 +541,7 @@ fn getRawHat(action: Action) ?u8 {
     return switch (action) {
         .move_left => RAW_HAT_LEFT,
         .move_right => RAW_HAT_RIGHT,
+        .slam => RAW_HAT_DOWN,
         else => null,
     };
 }
@@ -537,6 +648,7 @@ test "controls reference documents every gameplay action, with no blank cells" {
     var seen_pause = false;
     var seen_restart = false;
     var seen_hack = false;
+    var seen_slam = false;
 
     for (reference_entries) |entry| {
         switch (entry) {
@@ -552,6 +664,7 @@ test "controls reference documents every gameplay action, with no blank cells" {
                 if (std.mem.eql(u8, row.label, "Pause")) seen_pause = true;
                 if (std.mem.eql(u8, row.label, "Restart")) seen_restart = true;
                 if (std.mem.eql(u8, row.label, "Hack")) seen_hack = true;
+                if (std.mem.eql(u8, row.label, "Force Push")) seen_slam = true;
             },
             .section => |label| try std.testing.expect(label.len > 0),
             .note => |note| try std.testing.expect(note.len > 0),
@@ -568,6 +681,7 @@ test "controls reference documents every gameplay action, with no blank cells" {
     try std.testing.expect(seen_pause);
     try std.testing.expect(seen_restart);
     try std.testing.expect(seen_hack);
+    try std.testing.expect(seen_slam);
 }
 
 test "run prompt names the shared left face button on a controller" {

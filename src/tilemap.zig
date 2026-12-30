@@ -14,6 +14,7 @@ pub const TileType = enum(u8) {
     capacitor = 4, // Decorative capacitor (solid)
     spawn = 5, // Player spawn point
     bug_spawn = 6, // Bug spawn point
+    casing = 7, // Solid mass that walls and thick floors are made of
 };
 
 pub const BackgroundTheme = enum {
@@ -21,6 +22,7 @@ pub const BackgroundTheme = enum {
     cooling_bay,
     core_chamber,
     silicon_ascent, // Level 4 — vertical hardware climb
+    rollback, // Level 5 - back through the commit history, right to left
 };
 
 pub const Tilemap = struct {
@@ -98,7 +100,7 @@ pub const Tilemap = struct {
     pub fn isSolid(self: *const Self, x: i32, y: i32) bool {
         const tile = self.getTile(x, y);
         return switch (tile) {
-            .solid, .chip, .capacitor => true,
+            .solid, .chip, .capacitor, .casing => true,
             else => false,
         };
     }
@@ -158,6 +160,7 @@ pub const Tilemap = struct {
         const tile = self.getTile(x, y);
         const px = x * config.TILE_SIZE;
         const py = y * config.TILE_SIZE;
+        if (tile == .casing) return self.renderCasing(x, y);
         const tex = texture orelse {
             switch (tile) {
                 .solid => rl.drawRectangle(px, py, config.TILE_SIZE, config.TILE_SIZE, config.PLATFORM_COLOR),
@@ -185,6 +188,34 @@ pub const Tilemap = struct {
         tile_sprite.draw(tex, piece, @floatFromInt(px), @floatFromInt(py), rl.Color.white);
     }
 
+    /// Dark plating, with a lit edge wherever PM could stand on it or touch it.
+    fn renderCasing(self: *const Self, x: i32, y: i32) void {
+        const size = config.TILE_SIZE;
+        const px = x * size;
+        const py = y * size;
+        const edge = rl.Color{ .r = 104, .g = 112, .b = 138, .a = 255 };
+        rl.drawRectangle(px, py, size, size, .{ .r = 38, .g = 42, .b = 56, .a = 255 });
+
+        // Panels four tiles square, with a seam between them and the odd vent or rivet.
+        const seam = rl.Color{ .r = 26, .g = 29, .b = 40, .a = 255 };
+        if (@mod(x, 4) == 0) rl.drawRectangle(px, py, 2, size, seam);
+        if (@mod(y, 4) == 0) rl.drawRectangle(px, py, size, 2, seam);
+        const variety = tile_sprite.varietyAt(@divFloor(x, 4), @divFloor(y, 4));
+        if (variety % 3 == 0 and @mod(x, 4) != 0 and @mod(y, 4) != 0) {
+            for ([_]i32{ 4, 10 }) |slot| rl.drawRectangle(px, py + slot, size, 2, seam);
+        } else if (@mod(x, 4) == 0 and @mod(y, 4) == 0) {
+            rl.drawRectangle(px + 5, py + 5, 3, 3, .{ .r = 70, .g = 76, .b = 96, .a = 255 });
+        }
+
+        if (!self.isSolid(x - 1, y)) rl.drawRectangle(px, py, 2, size, edge);
+        if (!self.isSolid(x + 1, y)) rl.drawRectangle(px + size - 2, py, 2, size, edge);
+        if (!self.isSolid(x, y + 1)) rl.drawRectangle(px, py + size - 2, size, 2, edge);
+        if (!self.isSolid(x, y - 1)) { // a floor: gold, like the boards' traces
+            rl.drawRectangle(px, py, size, 5, .{ .r = 84, .g = 70, .b = 40, .a = 255 });
+            rl.drawRectangle(px, py, size, 3, .{ .r = 226, .g = 178, .b = 84, .a = 255 });
+        }
+    }
+
     pub fn renderBackground(self: *const Self) void {
         const lw = self.level_width * config.TILE_SIZE;
         const lh = self.level_height * config.TILE_SIZE;
@@ -194,6 +225,7 @@ pub const Tilemap = struct {
             .cooling_bay => self.renderCoolingBayBackground(lw, lh),
             .core_chamber => self.renderCoreChamberBackground(lw, lh),
             .silicon_ascent => self.renderSiliconAscentBackground(lw, lh),
+            .rollback => self.renderRollbackBackground(lw, lh),
         }
     }
 
@@ -683,6 +715,68 @@ pub const Tilemap = struct {
         }
     }
 
+    /// The project's history as a commit graph, with the newest commit at the right.
+    /// Everything flows left, the way PM is going.
+    fn renderRollbackBackground(self: *const Self, lw: i32, lh: i32) void {
+        rl.drawRectangle(0, 0, lw, lh, .{ .r = 30, .g = 22, .b = 16, .a = 255 });
+        self.drawCircuitMesh(lw, lh, 96, 128, .{ .r = 44, .g = 33, .b = 24, .a = 255 }, .{ .r = 120, .g = 88, .b = 50, .a = 70 });
+
+        // Faint rewind arrows drifting left.
+        const spacing: i32 = 360;
+        const drift: i32 = @intFromFloat(@mod(self.background_time * 36.0, @as(f32, spacing)));
+        var row: i32 = 0;
+        while (row * 230 < lh) : (row += 1) {
+            var x: i32 = @mod(row, 2) * 180 - drift;
+            while (x < lw + spacing) : (x += spacing) {
+                for ([_]i32{ 0, 44 }) |second| {
+                    const tip = rl.Vector2{ .x = @floatFromInt(x + second), .y = @floatFromInt(row * 230 + 120) };
+                    const color = rl.Color{ .r = 255, .g = 190, .b = 100, .a = 20 };
+                    rl.drawLineEx(tip, .{ .x = tip.x + 38, .y = tip.y - 38 }, 12, color);
+                    rl.drawLineEx(tip, .{ .x = tip.x + 38, .y = tip.y + 38 }, 12, color);
+                }
+            }
+        }
+
+        const branches = [_]rl.Color{
+            .{ .r = 236, .g = 164, .b = 72, .a = 255 },
+            .{ .r = 206, .g = 92, .b = 82, .a = 255 },
+            .{ .r = 98, .g = 170, .b = 150, .a = 255 },
+        };
+        const hashes = [_][:0]const u8{ "8f5566e", "37dd3fd", "677a9cb", "b6cf97d", "c52c62a" };
+        const commit_gap: i32 = 144;
+        var lane: i32 = 0;
+        while (lane * 112 + 56 < lh) : (lane += 1) {
+            const y = lane * 112 + 56;
+            const color = branches[@intCast(@mod(lane, 3))];
+            rl.drawRectangle(0, y - 1, lw, 3, withAlpha(color, 70));
+
+            // A pulse running down the branch toward older commits.
+            const trip: f32 = @floatFromInt(lw + 200);
+            const gone = @mod(self.background_time * 130.0 + @as(f32, @floatFromInt(lane)) * 611.0, trip);
+            rl.drawRectangle(lw - @as(i32, @intFromFloat(gone)), y - 2, 46, 5, withAlpha(color, 170));
+
+            var i: i32 = 0;
+            while (i * commit_gap < lw) : (i += 1) {
+                const x = i * commit_gap + 40 + @mod(lane, 2) * 60;
+                const seed = lane * 41 + i * 17;
+                const glow = self.lightSignal(seed, i, 3.0, 0);
+                // Some commits have a branch merged in from the lane below.
+                if (@mod(seed, 3) == 0) {
+                    const from = rl.Vector2{ .x = @floatFromInt(x), .y = @floatFromInt(y) };
+                    rl.drawLineEx(from, .{ .x = from.x + 84, .y = from.y + 112 }, 3, withAlpha(color, 50));
+                }
+                rl.drawCircle(x, y, 9, withAlpha(color, @intFromFloat(24.0 + 60.0 * glow)));
+                rl.drawCircle(x, y, 6, .{ .r = 30, .g = 22, .b = 16, .a = 255 });
+                rl.drawCircle(x, y, 4, withAlpha(color, @intFromFloat(90.0 + 120.0 * glow)));
+                if (@mod(seed, 2) == 0) rl.drawText(hashes[@intCast(@mod(seed, 5))], x + 12, y - 14, 10, withAlpha(color, 110));
+            }
+        }
+    }
+
+    fn withAlpha(color: rl.Color, alpha: u8) rl.Color {
+        return .{ .r = color.r, .g = color.g, .b = color.b, .a = alpha };
+    }
+
     // Vertical RAM stick module — signature element of the Silicon Ascent theme.
     fn drawRamStick(self: *const Self, x: i32, y: i32, width: i32, height: i32, body_color: rl.Color, accent_color: rl.Color, phase: f32) void {
         rl.drawRectangle(x, y, width, height, body_color);
@@ -734,6 +828,8 @@ const JsonPlatform = struct {
     // Marked for the hack upgrade: PM can launch the bugs standing on it.
     hackable: bool = false,
 };
+/// A filled rectangle of solid casing. `x2` and `y2` are exclusive.
+const JsonBlock = struct { x1: i32, x2: i32, y1: i32, y2: i32 };
 const JsonDecoration = struct {
     x1: i32,
     x2: i32,
@@ -746,7 +842,8 @@ const JsonBug = struct {
     facing: []const u8,
     speed: f32 = 1.0,
     ai: []const u8 = "walker",
-    // "bug" (red, one stomp) or "beetle" (green, armored, two stomps).
+    // "bug" (red, one stomp), "beetle" (green, armored, two stomps) or "heisenbug"
+    // (purple, can't be stomped while PM faces it; ignores `ai`).
     kind: []const u8 = "bug",
 };
 const JsonMovingPlatform = struct {
@@ -773,14 +870,18 @@ const JsonLevelSchema = struct {
     bugs: []const JsonBug,
     // Optional — Levels 1–3 omit this and default to an empty slice.
     moving_platforms: []const JsonMovingPlatform = &.{},
+    // Optional - walls and thick floors. Platforms are laid over them.
+    blocks: []const JsonBlock = &.{},
     // Optional — top-left tile coords of the Server Room door (1x2 tiles).
     // Levels without it default to null and auto-optimize at load.
     server_door: ?JsonCoord = null,
     // Optional - the upgrade disk hidden in this level.
     disk: ?JsonDisk = null,
+    // Optional - cups of coffee, each refilling a hit point.
+    coffee: []const JsonCoord = &.{},
 };
 
-pub const MAX_SPAWN_ENTRIES: usize = 48;
+pub const MAX_SPAWN_ENTRIES: usize = 64;
 
 pub const AiType = enum {
     walker,
@@ -790,10 +891,12 @@ pub const AiType = enum {
     charger,
 };
 
-/// Which enemy species to spawn. Beetles are the green, armored variant.
+/// Which enemy species to spawn. Beetles are the green, armored variant, and
+/// heisenbugs can only be hit while PM isn't looking at them.
 pub const BugKind = enum {
     bug,
     beetle,
+    heisenbug,
 };
 
 pub const BugSpawn = struct {
@@ -829,6 +932,10 @@ pub const DiskSpawn = struct {
     upgrade: upgrades.Upgrade,
 };
 
+pub const MAX_COFFEES: usize = 8;
+
+pub const CoffeeSpawn = struct { tile_x: i32, tile_y: i32 };
+
 pub const MAX_HACK_PADS: usize = 16;
 
 /// A platform marked `hackable`, in tiles. `x2` is exclusive, as in the JSON.
@@ -855,6 +962,8 @@ pub const LevelData = struct {
     disk: ?DiskSpawn,
     hack_pads: [MAX_HACK_PADS]HackPadSpawn,
     hack_pad_count: usize,
+    coffees: [MAX_COFFEES]CoffeeSpawn,
+    coffee_count: usize,
 };
 
 fn jsonAiType(name: []const u8) AiType {
@@ -916,6 +1025,11 @@ fn parseLevelJson(tilemap: *Tilemap, alloc: std.mem.Allocator, json_bytes: []con
         fillHorizontal(tilemap, seg.x1, seg.x2, level.ground.y, .solid);
     }
 
+    for (level.blocks) |b| {
+        var y = b.y1;
+        while (y < b.y2) : (y += 1) fillHorizontal(tilemap, b.x1, b.x2, y, .casing);
+    }
+
     // Platforms
     for (level.platforms) |p| {
         fillHorizontal(tilemap, p.x1, p.x2, p.y, jsonTileType(p.tile_type));
@@ -944,6 +1058,8 @@ fn parseLevelJson(tilemap: *Tilemap, alloc: std.mem.Allocator, json_bytes: []con
         .disk = null,
         .hack_pads = undefined,
         .hack_pad_count = 0,
+        .coffees = undefined,
+        .coffee_count = 0,
     };
 
     // Optional Server Room door
@@ -963,6 +1079,12 @@ fn parseLevelJson(tilemap: *Tilemap, alloc: std.mem.Allocator, json_bytes: []con
         }
     }
 
+    for (level.coffee) |cup| {
+        if (result.coffee_count >= MAX_COFFEES) break;
+        result.coffees[result.coffee_count] = .{ .tile_x = cup.x, .tile_y = cup.y };
+        result.coffee_count += 1;
+    }
+
     // Collect bug spawns
     for (level.bugs) |bug| {
         if (result.bug_count >= MAX_SPAWN_ENTRIES) break;
@@ -972,7 +1094,7 @@ fn parseLevelJson(tilemap: *Tilemap, alloc: std.mem.Allocator, json_bytes: []con
             .facing_right = std.mem.eql(u8, bug.facing, "right"),
             .speed = bug.speed,
             .ai = jsonAiType(bug.ai),
-            .kind = if (std.mem.eql(u8, bug.kind, "beetle")) .beetle else .bug,
+            .kind = std.meta.stringToEnum(BugKind, bug.kind) orelse .bug,
         };
         result.bug_count += 1;
     }
@@ -1021,11 +1143,6 @@ fn parseLevelJson(tilemap: *Tilemap, alloc: std.mem.Allocator, json_bytes: []con
     }
 
     return result;
-}
-
-/// Load Level 1 from the JSON data file at runtime (backward-compatible wrapper).
-pub fn loadLevel1FromJson(tilemap: *Tilemap) !LevelData {
-    return loadLevelFromJson(tilemap, "assets/data/level1.json");
 }
 
 // ---------------------------------------------------------------------------
@@ -1135,6 +1252,7 @@ test "every shipped level has its disk resting on a platform" {
         .{ .path = "assets/data/level2.json", .upgrade = .extra_hp },
         .{ .path = "assets/data/level3.json", .upgrade = .hack },
         .{ .path = "assets/data/level4.json", .upgrade = .double_jump },
+        .{ .path = "assets/data/level5.json", .upgrade = .force_push },
     };
     for (expected) |level| {
         var tilemap = Tilemap.initDefault();
@@ -1146,12 +1264,13 @@ test "every shipped level has its disk resting on a platform" {
     }
 }
 
-test "Levels 3 and 4 have hackable platforms, each with a bug on it" {
+test "Levels 3 to 5 have hackable platforms, each with a bug on it" {
     const expected = [_]struct { path: []const u8, pads: usize }{
         .{ .path = "assets/data/level1.json", .pads = 0 },
         .{ .path = "assets/data/level2.json", .pads = 0 },
         .{ .path = "assets/data/level3.json", .pads = 5 },
         .{ .path = "assets/data/level4.json", .pads = 5 },
+        .{ .path = "assets/data/level5.json", .pads = 7 },
     };
     for (expected) |level| {
         var tilemap = Tilemap.initDefault();

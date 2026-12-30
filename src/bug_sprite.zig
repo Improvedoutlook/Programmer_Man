@@ -27,6 +27,9 @@ pub const Pose = union(enum) {
     beetle_rearing: struct { cracked: bool },
     beetle_flipped: struct { tick: u8, flash: bool }, // on its back
     beetle_squashed,
+    heisenbug_walk: u8, // tick
+    heisenbug_airborne,
+    heisenbug_squashed,
 
     fn cell(self: Pose) struct { column: u8, row: u8 } {
         return switch (self) {
@@ -39,6 +42,9 @@ pub const Pose = union(enum) {
             .beetle_charge => |p| .{ .column = p.tick % WALK_FRAMES, .row = if (p.cracked) 4 else 3 },
             .beetle_squashed => .{ .column = 6, .row = 3 },
             .beetle_flipped => |p| .{ .column = p.tick % FLAIL_FRAMES + @as(u8, if (p.flash) FLAIL_FRAMES else 0), .row = 5 },
+            .heisenbug_walk => |tick| .{ .column = tick % WALK_FRAMES, .row = 6 },
+            .heisenbug_airborne => .{ .column = 6, .row = 6 },
+            .heisenbug_squashed => .{ .column = 7, .row = 6 },
         };
     }
 

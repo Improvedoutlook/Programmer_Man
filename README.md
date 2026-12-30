@@ -18,13 +18,16 @@ Programmer_Man is a retro-style platformer where you play as a programmer naviga
 - **Hardware-themed visuals**: PCB traces, chips, capacitors, and more
 - **Bug enemies**: Patrol-type enemies that can be defeated by jumping on them
 - **Green beetles**: A tougher, armored second species — two stomps to kill, and each one behaves differently (patrol, high jumper, or a charger that locks on and dashes at you)
+- **Heisenbugs**: Purple one-eyed bugs on Level 5 that vanish while you look at them and creep up on you when you turn your back
 - **Power stomp**: Landing on a bug at high fall speed triggers a screen shake and double points; stomping two bugs at once doubles the bounce
 - **Server Room dual objective**: each level's background lights flicker chaotically until you find the level's door, enter the Server Room, and run the optimizing script — squashing all bugs *and* optimizing the system are both required before the PR terminal activates
-- **Upgrade disks**: each level hides one floppy disk; carry it to the Server Room and install it to gain a new ability for the rest of the run — High Jump, an Extra Hit Point, Hack, and Double Jump
+- **Upgrade disks**: each level hides one floppy disk; carry it to the Server Room and install it to gain a new ability for the rest of the run — High Jump, an Extra Hit Point, Hack, Double Jump, and Force Push
 - **Moving platforms**: Horizontal and vertical platforms that carry the player
-- **Scoring system**: +100 points per red bug, +200 per green beetle (2x on a power stomp), +500 for optimizing the system, +100 for finding a disk, +250 for installing it
-- **Lives and hit points**: 3 lives with 3 hit points each (4 with the Extra Hit Point upgrade), and a respawn at the start of the level when a life is lost
-- **Opening screen**: Animated title screen with music before the first level
+- **Scoring system**: +100 points per red bug, +200 per green beetle, +300 per heisenbug (2x on a power stomp), +500 for optimizing the system, +100 for finding a disk, +250 for installing it
+- **Lives and hit points**: 3 spare lives, and you still play on at 0; each has 3 hit points (4 with the Extra Hit Point upgrade), shown as a battery meter. Losing one restarts you at the beginning of the level
+- **Coffee**: Steaming mugs on high, out-of-the-way ledges refill one hit point each
+- **Opening screen**: Animated title screen with music
+- **Level select**: Play any level from the start. It opens from the title screen, the pause menu, and after a game over. A later level starts you with the upgrades from the levels before it
 - **Origin story**: Leave the title screen alone for 30 seconds and it tells how PM ended up inside the computer, in six illustrated panels with their own music (press any button to skip back to the title screen)
 - **End credits**: Scrolling credits roll with its own music after the final level (hold jump to speed them up)
 - **Flexible input**: Keyboard, gamepad (desktop **and** in the browser), and on-screen touch controls
@@ -39,21 +42,24 @@ Programmer_Man is a retro-style platformer where you play as a programmer naviga
 | Jump | `Space`, `W`, or `↑` (Up Arrow) | `A` / Cross | Tap anywhere |
 | Double Jump (upgrade) | Jump again in mid-air | Jump again in mid-air | Tap again in mid-air |
 | Hack (upgrade) | `Q` or `H` | `Y` / Triangle | Tap the highlighted platform |
+| Force Push (upgrade) | `S` or `↓` in mid-air | `B` / Circle or D-pad down in mid-air | Swipe down in mid-air |
 | Run | Hold `Shift` + a direction | Hold `X` / Square + a direction | Swipe further out from where your thumb landed |
 | Confirm (doors, terminals, submit PR) | `Enter` or `E` | `X` / Square | Tap anywhere |
 | Pause | `P` or `Escape` | Start | ❚❚ button (top-right) |
-| Restart (after game over) | `R` | `X` / Square | Tap anywhere / RESTART button |
+| Level select (while paused) | `Enter` or `E`, or click the button | `X` / Square | LEVEL SELECT button |
+| Choose a level | `↑` / `↓` and `Enter`, or the mouse; `Escape` goes back | D-pad / left stick and `A` / Cross; `B` / Circle goes back | Tap a level |
+| Try again (after game over) | `R` | `X` / Square | Tap anywhere / TRY AGAIN button |
 | Speed up the credits | Hold `Space`, `W`, or `↑` | Hold `A` / Cross | Hold anywhere |
 
-Double Jump and Hack only work once their [upgrade](#upgrades) is installed. In
+Double Jump, Hack, and Force Push only work once their [upgrade](#upgrades) is installed. In
 the browser, `F` toggles fullscreen.
 
 The controls are also listed **in the game**: press pause (`P` / `Escape` / Start, or the
 ❚❚ button on touch) and the pause screen shows a scrollable **CONTROLS** list,
 built from `controls.reference_entries`. The only other places that name a control
 are prompts for what you can do right there: "Press ..." hints at doors, terminals
-and menus, and the Server Room's upgrade kiosk, which shows the Hack control when
-you install it. There is no controls legend during play or on the web page around
+and menus, and the Server Room's upgrade kiosk, which shows the Hack or Force Push
+control when you install it. There is no controls legend during play or on the web page around
 the canvas, so the controls never cover the game.
 
 **Running.** Holding the run modifier with a direction moves Programmer_Man at
@@ -139,18 +145,19 @@ Notes:
 - Stomping while falling fast (power stomp) shakes the screen and awards double points
 - Stomping two bugs at the same spot at once gives an extra bounce
 - Touching a bug from the side or below, or being hit by a falling spark, costs one hit point
-- Losing every hit point costs a life, and so does falling into a pit
+- Losing every hit point costs a life, and so does falling into a pit. Lose one with `LIVES: 0` showing and the game is over
+- A cup of coffee refills one hit point. At full health it stays where it is for later
 - A hit knocks you back a little, without taking away control
 - Brief invincibility after taking a hit or respawning; you can still stomp bugs during it
 
 ### Enemy types
 
-| | Red bug | Green beetle |
-|---|---|---|
-| Stomps to kill | 1 | 2 |
-| Score | 100 | 200 (only on the killing blow) |
-| Speed | Fast patrol | Slow — until its shell cracks, then ~1.7x |
-| Count | Common | Rarer; 3–5 per level |
+| | Red bug | Green beetle | Heisenbug |
+|---|---|---|---|
+| Stomps to kill | 1 | 2 | 1, but only while you look away |
+| Score | 100 | 200 (only on the killing blow) | 300 |
+| Speed | Fast patrol | Slow — until its shell cracks, then ~1.7x | Slow; frozen while you face it |
+| Count | Common | Rarer; 3–5 per level | Level 5 only |
 
 The green beetle is the armored one from the title art. The first stomp only
 cracks its shell: it flips onto its back for about ¾ of a second — harmless and
@@ -168,6 +175,11 @@ behaviours, so no two play the same:
   0.45s before dashing at 3x speed. The wind-up is your window to jump it or get
   clear; the dash ends when it hits a wall or a ledge, leaving it winded and
   wide open for a stomp.
+
+The **heisenbug** changes when it is observed. While Programmer_Man faces it, it
+freezes and phases out: you pass right through each other, so it can neither hurt you
+nor be stomped. Turn your back and it turns solid and creeps toward you. Let it come,
+then hop straight up and land on it. Hack and Force Push hit it either way.
 
 ### Server Room
 - Every level starts "bugged": background LEDs, board lights, and data buses flicker randomly
@@ -188,11 +200,12 @@ Server Room, and insert it at the upgrade kiosk.
 | 2 | `EXTRA_HP.DLL` | A 4th hit point, plus a full heal when installed |
 | 3 | `HACK.SH` | Hack a marked platform to launch every bug on it off the screen |
 | 4 | `DOUBLE_JUMP.BIN` | One extra jump in mid-air, refreshed by landing or stomping |
+| 5 | `FORCE_PUSH.SH` | Slam straight down from mid-air: any bug you land on takes a power stomp, and a shock wave stomps every bug within 5 tiles on that floor |
 
 - Disks are optional: every level can be finished without them.
 - An installed upgrade lasts for the whole run. It survives losing a life and changing levels, and is lost on a game over or after the credits.
 - A carried disk also survives losing a life, but finishing the level without installing it forfeits that upgrade for the run.
-- **Hack** works on the platforms with circuit lines on Levels 3 and 4. Get within about 12 tiles of one with a bug on it and it is highlighted; hack it, and after a short charge the bugs are launched for their normal points (a power stomp still pays double). The platform then needs 6 seconds to recharge.
+- **Hack** works on the platforms with circuit lines on Levels 3, 4, and 5. Get within about 12 tiles of one with a bug on it and it is highlighted; hack it, and after a short charge the bugs are launched for their normal points (a power stomp still pays double). The platform then needs 6 seconds to recharge.
 
 ## Building
 
@@ -371,35 +384,35 @@ static host:
 
 ✅ **Playable & Integrated**: Core gameplay systems are implemented and playable. Raylib rendering is integrated — tilemap, background, player sprite, and procedural enemy/tile rendering all work.  
 ✅ **Audio**: SFX and music playback are supported and asset files are included under `assets/audio/` and `assets/music/`.  
-✅ **Levels**: Four levels are provided as JSON (`level1.json`–`level4.json`) with a hardcoded fallback builder. Level 4 is "Silicon Ascent" — a vertical climb level.  
+✅ **Levels**: Five levels are provided as JSON (`level1.json`–`level5.json`) with a hardcoded fallback builder. Level 4 is "Silicon Ascent", a vertical climb, and Level 5 is "The Rollback", which runs right to left through solid walls, two shafts, a tunnel, lifts, and moving platforms. It is the longest level, with 49 bugs.  
 ✅ **Server Room**: Each level has a dual objective (squash bugs + optimize the system via a Server Room terminal), with per-level room variants and chaotic/ordered background lighting.  
-✅ **Upgrades**: One disk per level, installed in the Server Room, for four permanent abilities.
+✅ **Upgrades**: One disk per level, installed in the Server Room, for five permanent abilities.
 
 ### What's Implemented
 
 - ✅ Player physics & movement (run, jump, coyote time, jump buffering, variable jump)
 - ✅ Enemy AI (walker patrols, jumper behavior, and charger lock-on/dash)
-- ✅ Two enemy species: red bugs (1 stomp) and armored green beetles (2 stomps)
+- ✅ Three enemy species: red bugs (1 stomp), armored green beetles (2 stomps), and heisenbugs (untouchable while observed)
 - ✅ Tile-based AABB collision and collision resolution
-- ✅ Stomp mechanic, bounce, and scoring (+100 per bug, +200 per beetle)
-- ✅ Upgrade disks (`upgrades.zig`) — High Jump, Extra Hit Point, Hack, and Double Jump, found in the levels and installed at the Server Room kiosk
-- ✅ Hackable platforms (`hack.zig`) on Levels 3 and 4 — targeting, charge, launch, and cooldown
+- ✅ Stomp mechanic, bounce, and scoring (+100 per bug, +200 per beetle, +300 per heisenbug)
+- ✅ Upgrade disks (`upgrades.zig`) — High Jump, Extra Hit Point, Hack, Double Jump, and Force Push, found in the levels and installed at the Server Room kiosk
+- ✅ Hackable platforms (`hack.zig`) on Levels 3, 4, and 5 — targeting, charge, launch, and cooldown
 - ✅ Lives, health, respawn, and invincibility frames
 - ✅ HUD (score, lives, health/status, game over UI)
-- ✅ Level loading from JSON with a fallback builder (4 levels)
+- ✅ Level loading from JSON with a fallback builder (5 levels)
 - ✅ Moving platforms (horizontal & vertical, carry player, per-level phase offsets)
 - ✅ Hazards (falling sparks) and environmental interactions
 - ✅ Camera with render-to-texture scaling, window resizing, and world-bounds clamping
 - ✅ Graphics rendering (procedural tiles/enemies; player sprite support)
 - ✅ Audio playback (SFX and music streaming)
 - ✅ Parallax background and decorative elements
-- ✅ Game states (opening screen, origin story, playing, paused, server room, game over, victory/level-complete, end credits)
+- ✅ Game states (opening screen, origin story, level select, playing, paused, server room, game over, victory/level-complete, end credits)
 - ✅ Power stomp (high fall speed = double points + screen shake) and simultaneous double-bug stomp
 - ✅ Server Room dual objective (`serverroom.zig`) — chaotic vs. ordered background lights, per-level room variants, optimizing-script terminal, upgrade kiosk, score bonus
 - ✅ End-credits roll with dedicated music
 - ✅ Centralized input handling (`controls.zig`) — keyboard, XInput gamepad, and raw GLFW fallback for unmapped controllers (desktop)
 - ✅ Browser gamepad support (Web Gamepad API; the desktop-only raw GLFW joystick path is compiled out on the web target)
-- ✅ Gesture touch controls (`touch.zig`) for tablets/phones — tap to jump, hold-and-swipe left/right to move and further to run (multitouch), tap a highlighted platform to hack, a small pause button, and tap-to-confirm on menus; web-only and zero-cost on native
+- ✅ Gesture touch controls (`touch.zig`) for tablets/phones — tap to jump, hold-and-swipe left/right to move and further to run (multitouch), tap a highlighted platform to hack, swipe down to Force Push, a small pause button, and tap-to-confirm on menus; web-only and zero-cost on native
 
 ## Project Structure
 
@@ -434,13 +447,14 @@ tile-based-raylib-game/
 │   │   ├── level2.json
 │   │   ├── level3.json
 │   │   ├── level4.json # "Silicon Ascent" — vertical climb level
+│   │   ├── level5.json # "The Rollback" — right-to-left finale
 │   │   ├── gamecontrollerdb.txt
 │   │   └── tileset.json
 │   ├── audio/
 │   │   ├── jump.wav
 │   │   ├── pounce.wav
 │   │   └── stomp.wav
-│   ├── music/          # Title, origin-story, level, victory, server-room, and credits tracks (10 files)
+│   ├── music/          # Title, origin-story, level, victory, server-room, and credits tracks (11 files)
 │   ├── images/
 │   │   ├── PM_OpeningImage.png
 │   │   ├── PM_OriginStory1..6.png # Drawn by tools/make_origin_story.py
@@ -495,8 +509,8 @@ tile-based-raylib-game/
 ## Future Enhancements (Post Phase 1)
 
 - [ ] Expand sprite coverage and animations (enemies, tiles, VFX)
-- [ ] More levels with progressive difficulty (beyond the included 4)
-- [x] Permanent upgrades (High Jump, Extra Hit Point, Hack, Double Jump)
+- [ ] More levels with progressive difficulty (beyond the included 5)
+- [x] Permanent upgrades (High Jump, Extra Hit Point, Hack, Double Jump, Force Push)
 - [ ] Temporary power-ups (speed boost, shield, etc.)
 - [ ] Save/load system
 - [ ] High score tracking and leaderboards
@@ -515,6 +529,9 @@ tile-based-raylib-game/
 
 This project is licensed under the MIT License.
 
+The music belongs to its artists, who are listed in the end credits. Level 5's track,
+"Mink Pohawk", is music by BossLevelVGM: [BossLevelVGM.com](https://BossLevelVGM.com).
+
 ## Notes
 
-Graphics, audio, moving platforms, upgrades, and 4 complete levels are integrated. The game is fully playable end-to-end. Next work: art/animation polish, additional levels, balancing, and additional features listed above.
+Graphics, audio, moving platforms, upgrades, and 5 complete levels are integrated. The game is fully playable end-to-end. Next work: art/animation polish, additional levels, balancing, and additional features listed above.

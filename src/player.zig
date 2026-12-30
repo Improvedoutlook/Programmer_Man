@@ -13,26 +13,41 @@ const UpgradeSet = @import("upgrades.zig").UpgradeSet;
 /// Slower than this up or down, PM is at the top of his jump.
 const APEX_SPEED: f32 = 130.0;
 
-const HealthLine = struct { text: [:0]const u8, color: rl.Color };
+/// The health meter's color: green when full, then yellow, and red for the last hit point.
+fn healthColor(health: i32, max_health: i32) rl.Color {
+    if (health >= max_health) return .{ .r = 70, .g = 225, .b = 110, .a = 255 };
+    if (health > 1) return .{ .r = 255, .g = 205, .b = 60, .a = 255 };
+    return .{ .r = 255, .g = 75, .b = 65, .a = 255 };
+}
 
-/// The HUD health line: one '#' per hit point left and one '-' per hit point
-/// lost, for any maximum. ASCII only, since the default font has no check marks.
-fn healthLine(buf: []u8, health: i32, max_health: i32) HealthLine {
-    const left: usize = @intCast(std.math.clamp(health, 0, max_health));
-    const lost = @as(usize, @intCast(max_health)) - left;
+/// The HUD health meter: a battery with one cell per hit point, for any maximum.
+fn drawHealthMeter(x: i32, y: i32, health: i32, max_health: i32) void {
+    const cell_w = 22;
+    const cell_h = 12;
+    const gap = 2;
+    const border = 2;
+    const w = max_health * (cell_w + gap) + gap + border * 2;
+    const h = cell_h + (gap + border) * 2;
+    const case = rl.Color{ .r = 215, .g = 225, .b = 235, .a = 255 };
 
-    const message: []const u8, const color = if (left == 0)
-        .{ "Build failed", rl.Color.red }
-    else if (lost == 0)
-        .{ "All tests passing", rl.Color.green }
-    else if (left == 1)
-        .{ "Critical bugs", rl.Color.orange }
-    else
-        .{ "Some failures", rl.Color.yellow };
+    rl.drawRectangle(x, y, w, h, case);
+    rl.drawRectangle(x + w, y + 6, 4, h - 12, case); // the battery's tip
+    rl.drawRectangle(x + border, y + border, w - border * 2, h - border * 2, .{ .r = 14, .g = 18, .b = 26, .a = 255 });
 
-    // An empty string padded with '#' or '-' to the wanted width makes the bar.
-    const text = std.fmt.bufPrintZ(buf, "git status: [{s:#<[2]}{s:-<[3]}] {[4]s}", .{ "", "", left, lost, message }) catch "git status: ???";
-    return .{ .text = text, .color = color };
+    var color = healthColor(health, max_health);
+    // The last hit point pulses.
+    if (health == 1) color.a = @intFromFloat(175.0 + 80.0 * @sin(rl.getTime() * 8.0));
+    var i: i32 = 0;
+    while (i < max_health) : (i += 1) {
+        const cx = x + border + gap + i * (cell_w + gap);
+        const cy = y + border + gap;
+        if (i < health) {
+            rl.drawRectangle(cx, cy, cell_w, cell_h, color);
+            rl.drawRectangle(cx, cy, cell_w, 3, .{ .r = 255, .g = 255, .b = 255, .a = 90 });
+        } else {
+            rl.drawRectangle(cx, cy, cell_w, cell_h, .{ .r = 44, .g = 50, .b = 62, .a = 255 });
+        }
+    }
 }
 
 pub const PlayerState = enum {
@@ -69,6 +84,9 @@ pub const Player = struct {
     air_jump_ready: bool, // Double Jump: the mid-air jump hasn't been used since landing
     air_jump_burst: rl.Vector2, // where the last mid-air jump happened
     air_jump_burst_timer: f32,
+    slamming: bool, // Force Push: diving straight down until he lands on something
+    shockwave: rl.Vector2, // where the last slam landed
+    shockwave_timer: f32,
     skidding: bool, // in the middle of a hard turn
     skid_dust: rl.Vector2, // where the last hard turn began
     skid_dust_dir: f32, // the way he was sliding: -1 or 1
@@ -112,6 +130,9 @@ pub const Player = struct {
             .air_jump_ready = true,
             .air_jump_burst = .{ .x = 0, .y = 0 },
             .air_jump_burst_timer = 0,
+            .slamming = false,
+            .shockwave = .{ .x = 0, .y = 0 },
+            .shockwave_timer = 0,
             .skidding = false,
             .skid_dust = .{ .x = 0, .y = 0 },
             .skid_dust_dir = 1,
@@ -141,6 +162,7 @@ pub const Player = struct {
         self.running = false;
         self.jump_impulse = config.PLAYER_JUMP_IMPULSE;
         self.air_jump_ready = true;
+        self.slamming = false;
         self.health = self.maxHealth();
         self.invincible_timer = 2.0; // Brief invincibility after respawn
     }
@@ -172,6 +194,25 @@ pub const Player = struct {
             self.jump_buffer_timer = 0.15; // Remember jump press for 0.15 seconds
         }
         self.jump_held = input.jump_down;
+
+        if (input.slam_pressed and !self.on_ground and self.upgrades.has(.force_push)) {
+            self.slamming = true;
+            self.coyote_timer = 0;
+        }
+    }
+
+    /// End a slam that has reached the ground, throwing up the shock wave. Returns whether
+    /// there was one. Call once moving platforms have had their say, like updatePose.
+    pub fn finishSlam(self: *Self) bool {
+        if (!self.slamming or !self.on_ground) return false;
+        self.slamming = false;
+        self.startShockwave();
+        return true;
+    }
+
+    pub fn startShockwave(self: *Self) void {
+        self.shockwave = .{ .x = self.x, .y = self.y };
+        self.shockwave_timer = config.SHOCKWAVE_TIME;
     }
 
     /// Ease vx toward the speed the held direction asks for.
@@ -210,6 +251,7 @@ pub const Player = struct {
         // Here rather than on landing, so moving platforms refresh it too.
         if (self.on_ground) self.air_jump_ready = true;
         if (self.air_jump_burst_timer > 0) self.air_jump_burst_timer -= dt;
+        if (self.shockwave_timer > 0) self.shockwave_timer -= dt;
 
         // Update invincibility
         if (self.invincible_timer > 0) {
@@ -237,7 +279,7 @@ pub const Player = struct {
             self.state = .jumping;
             self.jump_buffer_timer = 0; // Consume the buffered jump
             self.coyote_timer = 0; // Consume coyote time
-        } else if (self.jump_buffer_timer > 0 and self.upgrades.has(.double_jump) and self.air_jump_ready) {
+        } else if (self.jump_buffer_timer > 0 and self.upgrades.has(.double_jump) and self.air_jump_ready and !self.slamming) {
             self.jump_impulse = config.PLAYER_JUMP_IMPULSE * config.AIR_JUMP_MULTIPLIER;
             self.vy = -self.jump_impulse;
             self.air_jump_ready = false;
@@ -259,6 +301,12 @@ pub const Player = struct {
         // Clamp fall speed
         if (self.vy > config.PLAYER_MAX_FALL_SPEED) {
             self.vy = config.PLAYER_MAX_FALL_SPEED;
+        }
+
+        // A slam goes straight down at a steady speed.
+        if (self.slamming) {
+            self.vx = 0;
+            self.vy = config.SLAM_SPEED;
         }
 
         // Move and collide
@@ -426,6 +474,7 @@ pub const Player = struct {
         self.vy = -config.PLAYER_JUMP_IMPULSE * config.PLAYER_BOUNCE_FACTOR;
         self.on_ground = false;
         self.air_jump_ready = true;
+        self.slamming = false;
         self.state = .stomping;
     }
 
@@ -451,10 +500,9 @@ pub const Player = struct {
         self.health -= 1;
 
         if (self.health <= 0) {
-            // Out of health, lose a life
-            self.lives -= 1;
-
+            // Out of health: use up a spare life, or end the game if there are none left
             if (self.lives > 0) {
+                self.lives -= 1;
                 self.respawn();
             } else {
                 self.state = .dead;
@@ -471,7 +519,7 @@ pub const Player = struct {
 
         const lives = self.lives;
         self.takeDamage();
-        if (self.lives < lives) return; // respawned elsewhere, or dead
+        if (self.lives < lives or self.state == .dead) return; // respawned elsewhere, or dead
 
         const away: f32 = if (self.x != source_x)
             std.math.sign(self.x - source_x)
@@ -481,9 +529,10 @@ pub const Player = struct {
         // The hop mustn't swallow a jump pressed just after the hit.
         if (self.on_ground) self.coyote_timer = 0.1;
         self.on_ground = false;
+        self.slamming = false;
     }
 
-    // Keep addHealth for power-ups later
+    /// Refill one hit point, up to the maximum.
     pub fn addHealth(self: *Self) void {
         if (self.health < self.maxHealth()) {
             self.health += 1;
@@ -501,6 +550,7 @@ pub const Player = struct {
 
     pub fn render(self: *const Self, texture: rl.Texture2D) void {
         self.renderAirJumpBurst();
+        self.renderSlam();
         self.renderSkidDust();
 
         // Blink when invincible, but never vanish: the player still has to aim.
@@ -535,6 +585,37 @@ pub const Player = struct {
         }
     }
 
+    /// Streaks above PM while he dives, and the wave racing out along the ground after.
+    fn renderSlam(self: *const Self) void {
+        const accent = config.upgradeColor(.force_push);
+        if (self.slamming) {
+            for ([_]f32{ -9, 0, 9 }, [_]f32{ 22, 34, 22 }) |x, length| {
+                const top = self.y - config.PLAYER_HEIGHT - 8.0;
+                rl.drawRectangleRec(.{ .x = self.x + x - 1.5, .y = top - length, .width = 3, .height = length }, .{ .r = accent.r, .g = accent.g, .b = accent.b, .a = 170 });
+            }
+        }
+
+        if (self.shockwave_timer <= 0) return;
+        const progress = 1.0 - self.shockwave_timer / config.SHOCKWAVE_TIME;
+        const reach = config.SHOCKWAVE_RANGE * (1.0 - (1.0 - progress) * (1.0 - progress));
+        const alpha: u8 = @intFromFloat(255.0 * (1.0 - progress));
+        for ([_]f32{ -1, 1 }) |side| {
+            // A crest of pixels, tallest at its leading edge.
+            for (0..5) |i| {
+                const behind = @as(f32, @floatFromInt(i)) * 7.0;
+                if (behind > reach) break;
+                const height = (22.0 - behind * 0.55) * (1.0 - 0.6 * progress);
+                rl.drawRectangleRec(.{
+                    .x = self.shockwave.x + side * (reach - behind) - 2.5,
+                    .y = self.shockwave.y - height,
+                    .width = 5,
+                    .height = height,
+                }, if (i == 0) .{ .r = 225, .g = 235, .b = 255, .a = alpha } else .{ .r = accent.r, .g = accent.g, .b = accent.b, .a = alpha });
+            }
+        }
+        rl.drawRectangleRec(.{ .x = self.shockwave.x - reach, .y = self.shockwave.y - 3, .width = reach * 2, .height = 3 }, .{ .r = accent.r, .g = accent.g, .b = accent.b, .a = alpha });
+    }
+
     /// Dust thrown up ahead of PM's shoes, the way he was sliding.
     fn renderSkidDust(self: *const Self) void {
         if (self.skid_dust_timer <= 0) return;
@@ -567,10 +648,7 @@ pub const Player = struct {
         const lives_text = std.fmt.bufPrintZ(&lives_buf, "LIVES: {d}", .{self.lives}) catch "LIVES: ???";
         rl.drawText(lives_text, 10, 35, 20, config.HUD_COLOR);
 
-        // Health bar with git status theme
-        var health_buf: [96]u8 = undefined;
-        const health = healthLine(&health_buf, self.health, self.maxHealth());
-        rl.drawText(health.text, 10, 60, 18, health.color);
+        drawHealthMeter(10, 58, self.health, self.maxHealth());
 
         if (gamepad_name) |name| {
             var controller_buf: [128]u8 = undefined;
@@ -584,7 +662,7 @@ pub const Player = struct {
         if (self.state == .dead) {
             var restart_buf: [96]u8 = undefined;
             const restart_prompt = controls.getActionPrompt(.restart, has_gamepad);
-            const restart_text = std.fmt.bufPrintZ(&restart_buf, "Press {s} to Restart", .{restart_prompt}) catch "Press R to Restart";
+            const restart_text = std.fmt.bufPrintZ(&restart_buf, "Press {s} to Try Again", .{restart_prompt}) catch "Press R to Try Again";
             const restart_text_width = rl.measureText(restart_text, 20);
             const restart_text_x = @divTrunc(config.SCREEN_WIDTH - restart_text_width, 2);
 
@@ -663,24 +741,36 @@ test "high jump raises walking and running jumps but not the stomp bounce" {
     try std.testing.expectEqual(bounce_vy, player.vy);
 }
 
-test "health line fits any maximum" {
-    const Case = struct { health: i32, max: i32, text: []const u8, color: rl.Color };
-    const cases = [_]Case{
-        .{ .health = 3, .max = 3, .text = "git status: [###] All tests passing", .color = rl.Color.green },
-        .{ .health = 2, .max = 3, .text = "git status: [##-] Some failures", .color = rl.Color.yellow },
-        .{ .health = 4, .max = 4, .text = "git status: [####] All tests passing", .color = rl.Color.green },
-        .{ .health = 3, .max = 4, .text = "git status: [###-] Some failures", .color = rl.Color.yellow },
-        .{ .health = 1, .max = 4, .text = "git status: [#---] Critical bugs", .color = rl.Color.orange },
-        .{ .health = 0, .max = 4, .text = "git status: [----] Build failed", .color = rl.Color.red },
-        .{ .health = -1, .max = 3, .text = "git status: [---] Build failed", .color = rl.Color.red },
-        .{ .health = 9, .max = 10, .text = "git status: [#########-] Some failures", .color = rl.Color.yellow },
-    };
-    for (cases) |case| {
-        var buf: [96]u8 = undefined;
-        const line = healthLine(&buf, case.health, case.max);
-        try std.testing.expectEqualStrings(case.text, line.text);
-        try std.testing.expectEqual(case.color, line.color);
+test "the health meter is green only when full, and red only on the last hit point" {
+    for ([_]i32{ 3, 4 }) |max| {
+        const full = healthColor(max, max);
+        const low = healthColor(1, max);
+        try std.testing.expect(full.g > full.r and low.r > low.g);
+        var health: i32 = 2;
+        while (health < max) : (health += 1) {
+            const some = healthColor(health, max);
+            try std.testing.expect(!std.meta.eql(some, full) and !std.meta.eql(some, low));
+        }
     }
+}
+
+test "the life at 0 is still played, and losing it ends the game" {
+    var player = Player.init();
+    var expected = config.INITIAL_LIVES;
+    while (expected > 0) {
+        expected -= 1;
+        _ = testHitsPerLife(&player);
+        try std.testing.expectEqual(expected, player.lives);
+        try std.testing.expect(player.state != .dead);
+        try std.testing.expectEqual(player.maxHealth(), player.health);
+    }
+    for (0..config.BASE_HEALTH) |_| {
+        try std.testing.expect(player.state != .dead);
+        player.invincible_timer = 0;
+        player.hitFrom(player.x + 5);
+    }
+    try std.testing.expect(player.state == .dead);
+    try std.testing.expectEqual(@as(i32, 0), player.lives);
 }
 
 test "falling in a pit costs one life at once, even while invincible" {
@@ -761,6 +851,41 @@ test "high jump does not raise the mid-air jump" {
     try std.testing.expectEqual(config.PLAYER_JUMP_IMPULSE * config.AIR_JUMP_MULTIPLIER, player.jump_impulse);
 }
 
+test "a force push dives straight down to one shock wave, and needs the upgrade and some air" {
+    const dt: f32 = 1.0 / 60.0;
+    var tilemap = Tilemap.initDefault();
+    for (0..config.TILES_X) |x| tilemap.setTile(@intCast(x), 30, .solid);
+    var slam = testMoveInput(1, true);
+    slam.slam_pressed = true;
+
+    var player = Player.init();
+    testAirborne(&player);
+    player.handleInput(slam);
+    try std.testing.expect(!player.slamming); // no upgrade
+
+    player.installUpgrade(.force_push);
+    player.installUpgrade(.double_jump);
+    player.on_ground = true;
+    player.handleInput(slam);
+    try std.testing.expect(!player.slamming); // on the ground
+
+    testAirborne(&player);
+    const x = player.x;
+    player.handleInput(slam);
+    try std.testing.expect(player.slamming);
+    try std.testing.expect(!testPressJump(&player, &tilemap)); // committed to it
+    var landings: u32 = 0;
+    for (0..60) |_| {
+        player.handleInput(testMoveInput(0, false));
+        player.update(dt, &tilemap);
+        if (player.finishSlam()) landings += 1;
+    }
+    try std.testing.expectEqual(1, landings);
+    try std.testing.expectEqual(x, player.x);
+    try std.testing.expectEqual(@as(f32, 30 * 16), player.y);
+    try std.testing.expect(config.SLAM_SPEED >= config.POWER_STOMP_MIN_FALL_SPEED);
+}
+
 /// Hold `move_x` (and maybe run) for `seconds`. `grounded` pins PM to the ground, or
 /// holds him in mid-air, in an empty level.
 fn testMove(player: *Player, move_x: f32, run: bool, grounded: bool, seconds: f32) void {
@@ -771,20 +896,25 @@ fn testMove(player: *Player, move_x: f32, run: bool, grounded: bool, seconds: f3
         player.y = 300;
         player.vy = 0;
         player.on_ground = grounded;
-        player.handleInput(.{
-            .move_x = move_x,
-            .jump_pressed = false,
-            .jump_down = false,
-            .run_down = run,
-            .submit_pressed = false,
-            .pause_pressed = false,
-            .restart_pressed = false,
-            .hack_pressed = false,
-            .has_gamepad = false,
-            .gamepad_name = null,
-        });
+        player.handleInput(testMoveInput(move_x, run));
         player.update(dt, &tilemap);
     }
+}
+
+fn testMoveInput(move_x: f32, run: bool) controls.FrameInput {
+    return .{
+        .move_x = move_x,
+        .jump_pressed = false,
+        .jump_down = false,
+        .run_down = run,
+        .submit_pressed = false,
+        .pause_pressed = false,
+        .restart_pressed = false,
+        .hack_pressed = false,
+        .slam_pressed = false,
+        .has_gamepad = false,
+        .gamepad_name = null,
+    };
 }
 
 /// How far PM slides after letting go of a direction held on the ground.

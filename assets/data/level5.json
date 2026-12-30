@@ -1,0 +1,166 @@
+{
+    "meta": {
+        "tile_types": "solid, chip, capacitor, trace — see tilemap.zig TileType enum",
+        "blocks": "filled rectangles of solid casing for walls and thick floors; x2 and y2 are exclusive; platforms and decorations are laid over them",
+        "kinds": "bug (red, 1 stomp, 100 pts), beetle (green, 2 stomps, 200 pts) or heisenbug (purple, 1 stomp while PM looks away, 300 pts)",
+        "ai_types": "walker (default), jumper (intermittent jumping; beetles jump higher), charger (telegraphs then dashes at the player); heisenbugs ignore it",
+        "moving_platforms": "axis horizontal|vertical, distance in tiles, speed in tiles/sec, phase 0..1",
+        "hackable": "optional platform flag; with the hack upgrade PM can launch the bugs on it; put bugs on every one",
+        "server_door": "1x2-tile Server Room door; top-left tile coords; base must rest on a platform",
+        "coffee": "optional cups that refill one hit point; x/y is the tile one occupies, so its platform is at y + 1; put them somewhere high and out of the way",
+        "disk": "optional floppy disk; x/y is the tile it occupies, so its platform is at y + 1; upgrade is high_jump, extra_hp, hack, double_jump or force_push; needs a server_door",
+        "route": "right to left: start deck, two pillars, down the shaft, through the spark tunnel, up out of the arena, over the pit, across the merge lanes, up the lift to the high deck, down the bisect shaft, and over the last gap to the first commit. Every step is climbable without upgrades, both ways."
+    },
+    "name": "The Rollback",
+    "description": "Level 5 - Production is down. Roll it back, right to left, to the first commit.",
+    "width": 300,
+    "height": 54,
+    "spawn": { "x": 296, "y": 14 },
+    "terminal": { "x": 2, "y": 38 },
+    "server_door": { "x": 210, "y": 44 },
+    "disk": { "x": 237, "y": 16, "upgrade": "force_push" },
+    "coffee": [{ "x": 243, "y": 12 }, { "x": 186, "y": 23 }, { "x": 141, "y": 18 },
+        { "x": 93, "y": 13 }, { "x": 45, "y": 18 }, { "x": 9, "y": 32 }],
+    "music": "mink_pohawk",
+    "ground": { "y": 46, "segments": [] },
+    "blocks": [
+        { "x1": 282, "x2": 300, "y1": 14, "y2": 54 },
+        { "x1": 271, "x2": 278, "y1": 12, "y2": 54 },
+        { "x1": 258, "x2": 267, "y1": 14, "y2": 54 },
+
+        { "x1": 230, "x2": 258, "y1": 46, "y2": 54 },
+        { "x1": 190,  "x2": 236, "y1": 0,  "y2": 41 },
+        { "x1": 206,  "x2": 226,  "y1": 46, "y2": 54 },
+        { "x1": 163,  "x2": 202,  "y1": 46, "y2": 54 },
+
+        { "x1": 163,  "x2": 167,  "y1": 26, "y2": 46 },
+        { "x1": 130,   "x2": 146,  "y1": 26, "y2": 54 },
+
+        { "x1": 90,  "x2": 98,  "y1": 24, "y2": 54 },
+        { "x1": 62,  "x2": 84,  "y1": 9,  "y2": 54 },
+        { "x1": 40,  "x2": 44,  "y1": 0,  "y2": 40 },
+        { "x1": 34,  "x2": 62,  "y1": 46, "y2": 54 },
+        { "x1": 0,   "x2": 18,  "y1": 40, "y2": 54 }
+    ],
+    "platforms": [
+        { "x1": 242, "x2": 245, "y": 13, "tile_type": "capacitor" },
+        { "x1": 185, "x2": 188, "y": 24, "tile_type": "capacitor" },
+        { "x1": 140, "x2": 143, "y": 19, "tile_type": "capacitor" },
+
+        { "x1": 259, "x2": 266, "y": 10, "tile_type": "solid", "hackable": true },
+
+        { "x1": 236, "x2": 239, "y": 17, "tile_type": "capacitor" },
+        { "x1": 249, "x2": 258, "y": 19, "tile_type": "chip" },
+        { "x1": 239, "x2": 247, "y": 24, "tile_type": "solid", "hackable": true },
+        { "x1": 248, "x2": 256, "y": 29, "tile_type": "solid" },
+        { "x1": 238, "x2": 246, "y": 33, "tile_type": "chip", "sparks": true },
+        { "x1": 248, "x2": 256, "y": 37, "tile_type": "solid", "hackable": true },
+        { "x1": 240, "x2": 247, "y": 42, "tile_type": "capacitor" },
+
+        { "x1": 214,  "x2": 226,  "y": 40, "tile_type": "solid", "sparks": true },
+        { "x1": 191,  "x2": 203,  "y": 40, "tile_type": "solid", "sparks": true },
+
+        { "x1": 182,  "x2": 189,  "y": 42, "tile_type": "solid" },
+        { "x1": 175,  "x2": 181,  "y": 38, "tile_type": "chip" },
+        { "x1": 182,  "x2": 189,  "y": 34, "tile_type": "solid" },
+        { "x1": 172,  "x2": 181,  "y": 30, "tile_type": "solid", "hackable": true },
+        { "x1": 171,  "x2": 175,  "y": 39, "tile_type": "capacitor" },
+        { "x1": 167,  "x2": 170,  "y": 32, "tile_type": "capacitor" },
+
+        { "x1": 108, "x2": 117, "y": 24, "tile_type": "solid", "hackable": true },
+        { "x1": 107, "x2": 115, "y": 17, "tile_type": "chip" },
+        { "x1": 92,  "x2": 95,  "y": 14, "tile_type": "capacitor" },
+        { "x1": 84,  "x2": 90,  "y": 30, "tile_type": "capacitor" },
+
+        { "x1": 66,  "x2": 74,  "y": 5,  "tile_type": "solid", "hackable": true },
+
+        { "x1": 54,  "x2": 62,  "y": 14, "tile_type": "chip" },
+        { "x1": 44,  "x2": 47,  "y": 19, "tile_type": "capacitor" },
+        { "x1": 54,  "x2": 62,  "y": 24, "tile_type": "solid", "sparks": true },
+        { "x1": 44,  "x2": 52,  "y": 29, "tile_type": "chip" },
+        { "x1": 53,  "x2": 61,  "y": 33, "tile_type": "solid", "hackable": true },
+        { "x1": 53,  "x2": 60,  "y": 42, "tile_type": "capacitor" },
+
+        { "x1": 8,   "x2": 11,  "y": 33, "tile_type": "capacitor" }
+    ],
+    "moving_platforms": [
+        { "x": 147, "y": 26, "width": 4, "tile_type": "solid", "axis": "horizontal", "distance": 11, "speed": 4.0, "phase": 1.0 },
+
+        { "x": 120, "y": 26, "width": 4, "tile_type": "solid", "axis": "horizontal", "distance": 6,  "speed": 3.5, "phase": 1.0 },
+        { "x": 102, "y": 17, "width": 4, "tile_type": "chip",  "axis": "vertical",   "distance": 10, "speed": 3.5, "phase": 0.5 },
+        { "x": 85,  "y": 9,  "width": 4, "tile_type": "solid", "axis": "vertical",   "distance": 16, "speed": 5.0, "phase": 1.0 },
+
+        { "x": 48,  "y": 19, "width": 4, "tile_type": "chip",  "axis": "horizontal", "distance": 4,  "speed": 2.5, "phase": 0.0 },
+        { "x": 45,  "y": 38, "width": 4, "tile_type": "chip",  "axis": "horizontal", "distance": 6,  "speed": 3.0, "phase": 0.5 },
+
+        { "x": 26,  "y": 44, "width": 4, "tile_type": "solid", "axis": "horizontal", "distance": 4,  "speed": 3.0, "phase": 1.0 },
+        { "x": 20,  "y": 38, "width": 4, "tile_type": "solid", "axis": "vertical",   "distance": 8,  "speed": 3.5, "phase": 0.0 }
+    ],
+    "decorations": [
+        { "x1": 237, "x2": 300, "y": 4,  "tile_type": "trace" },
+        { "x1": 0,   "x2": 40,  "y": 12, "tile_type": "trace" },
+        { "x1": 0,   "x2": 40,  "y": 25, "tile_type": "trace" },
+        { "x1": 84,  "x2": 130, "y": 6,  "tile_type": "trace" },
+        { "x1": 130,   "x2": 190,  "y": 8,  "tile_type": "trace" },
+        { "x1": 130,   "x2": 190,  "y": 17, "tile_type": "trace" }
+    ],
+    "bugs": [
+        { "x": 286, "y": 13, "facing": "right", "kind": "heisenbug" },
+        { "x": 274, "y": 11, "facing": "left",  "speed": 1.0 },
+        { "x": 261, "y": 13, "facing": "right", "kind": "heisenbug" },
+        { "x": 261, "y": 9,  "facing": "left",  "speed": 1.0 },
+        { "x": 264, "y": 9,  "facing": "right", "speed": 1.0 },
+
+        { "x": 253, "y": 18, "facing": "left",  "speed": 1.5 },
+        { "x": 241, "y": 23, "facing": "right", "kind": "beetle", "ai": "walker" },
+        { "x": 245, "y": 23, "facing": "left",  "speed": 1.0 },
+        { "x": 252, "y": 28, "facing": "left",  "kind": "heisenbug" },
+        { "x": 250, "y": 36, "facing": "right", "speed": 1.5 },
+        { "x": 254, "y": 36, "facing": "left",  "speed": 1.0 },
+        { "x": 248, "y": 45, "facing": "left",  "kind": "beetle", "ai": "charger" },
+
+        { "x": 221,  "y": 45, "facing": "right", "speed": 1.5 },
+        { "x": 217,  "y": 45, "facing": "right", "kind": "heisenbug" },
+        { "x": 197,  "y": 45, "facing": "right", "kind": "beetle", "ai": "charger" },
+        { "x": 193,  "y": 45, "facing": "right", "kind": "heisenbug" },
+
+        { "x": 185,  "y": 45, "facing": "left",  "speed": 1.0 },
+        { "x": 180,  "y": 45, "facing": "right", "speed": 1.5, "ai": "jumper" },
+        { "x": 176,  "y": 45, "facing": "left",  "speed": 1.0 },
+        { "x": 172,  "y": 45, "facing": "right", "kind": "heisenbug" },
+        { "x": 174,  "y": 29, "facing": "right", "kind": "beetle", "ai": "walker" },
+        { "x": 179,  "y": 29, "facing": "left",  "kind": "heisenbug" },
+
+        { "x": 142,  "y": 25, "facing": "right", "kind": "beetle", "ai": "charger" },
+        { "x": 137,   "y": 25, "facing": "right", "kind": "heisenbug" },
+        { "x": 133, "y": 25, "facing": "right", "speed": 1.5, "ai": "jumper" },
+
+        { "x": 110, "y": 23, "facing": "right", "kind": "beetle", "ai": "walker" },
+        { "x": 114, "y": 23, "facing": "left",  "speed": 1.0 },
+        { "x": 109, "y": 16, "facing": "right", "kind": "heisenbug" },
+        { "x": 112, "y": 16, "facing": "left",  "speed": 1.5 },
+        { "x": 92,  "y": 23, "facing": "right", "kind": "heisenbug" },
+        { "x": 95,  "y": 23, "facing": "right", "kind": "beetle", "ai": "walker" },
+
+        { "x": 79,  "y": 8,  "facing": "right", "speed": 1.5 },
+        { "x": 76,  "y": 8,  "facing": "left",  "speed": 1.0, "ai": "jumper" },
+        { "x": 70,  "y": 8,  "facing": "right", "kind": "heisenbug" },
+        { "x": 65,  "y": 8,  "facing": "right", "kind": "beetle", "ai": "charger" },
+        { "x": 68,  "y": 4,  "facing": "right", "speed": 1.0 },
+        { "x": 72,  "y": 4,  "facing": "left",  "speed": 1.0 },
+
+        { "x": 58,  "y": 13, "facing": "left",  "speed": 1.5 },
+        { "x": 58,  "y": 23, "facing": "right", "kind": "heisenbug" },
+        { "x": 46,  "y": 28, "facing": "right", "speed": 1.0 },
+        { "x": 50,  "y": 28, "facing": "left",  "speed": 1.5 },
+        { "x": 55,  "y": 32, "facing": "right", "kind": "beetle", "ai": "walker" },
+        { "x": 59,  "y": 32, "facing": "left",  "speed": 1.0 },
+        { "x": 50,  "y": 45, "facing": "right", "speed": 1.5, "ai": "jumper" },
+        { "x": 44,  "y": 45, "facing": "right", "kind": "heisenbug" },
+        { "x": 38,  "y": 45, "facing": "right", "kind": "beetle", "ai": "charger" },
+
+        { "x": 13,  "y": 39, "facing": "right", "kind": "beetle", "ai": "charger" },
+        { "x": 9,   "y": 39, "facing": "right", "kind": "heisenbug" },
+        { "x": 6,   "y": 39, "facing": "left",  "speed": 1.5, "ai": "jumper" }
+    ]
+}

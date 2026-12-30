@@ -27,6 +27,8 @@ pub fn main() !void {
     rl.initAudioDevice();
 
     rl.setTargetFPS(60);
+    // raylib quits on Escape by default, but here it pauses and backs out of menus.
+    rl.setExitKey(.null);
     controls.init();
 
     // On web the CSS inside shell.html already scales the 800×600 <canvas> to
@@ -126,7 +128,7 @@ pub fn main() !void {
     }
 
     // === SHUTDOWN ===
-    // The window is gone (X button, Alt+F4, or the exit key). From here the only
+    // The window is gone (X button or Alt+F4). From here the only
     // acceptable outcome is a dead process: closing the window must be equivalent
     // to killing the game, with no windowless programmer_man.exe left behind.
     //

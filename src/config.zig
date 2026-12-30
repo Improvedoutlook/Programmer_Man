@@ -112,7 +112,7 @@ pub const PLAYER_IDLE_TICK: f32 = 0.15; // seconds per step of the breathing ani
 pub const BUG_WIDTH: f32 = 16;
 pub const BUG_HEIGHT: f32 = 16;
 pub const BUG_WALK_SPEED: f32 = 80.0; // pixels/second (increased for visibility)
-pub const MAX_BUGS: usize = 48;
+pub const MAX_BUGS: usize = 64;
 // World pixels an enemy covers per frame of its 6-frame walk cycle.
 pub const BUG_WALK_FRAME_DISTANCE: f32 = 5.0;
 pub const BUG_CHARGE_FRAME_DISTANCE: f32 = 9.0;
@@ -134,6 +134,17 @@ pub const BEETLE_JUMP_VELOCITY: f32 = -400.0; // vs JUMPER_JUMP_VELOCITY (-250)
 pub const BEETLE_JUMP_INTERVAL_MIN: f32 = 0.8;
 pub const BEETLE_JUMP_INTERVAL_MAX: f32 = 2.0;
 
+// Heisenbug: it changes when observed. While PM faces it, it freezes and phases out, and
+// nothing can touch it. Once he looks away it turns solid and creeps up on him.
+pub const HEISENBUG_WIDTH: f32 = 18;
+pub const HEISENBUG_HEIGHT: f32 = 18;
+pub const HEISENBUG_WALK_SPEED: f32 = 65.0;
+pub const HEISENBUG_SIGHT_X: f32 = 260.0; // how near PM has to be to observe it: about what's on screen
+pub const HEISENBUG_SIGHT_Y: f32 = 190.0;
+pub const HEISENBUG_STALK_VERTICAL: f32 = 100.0; // it only creeps toward PM on about its own floor
+pub const HEISENBUG_PHASE_TIME: f32 = 0.2; // seconds to go from solid to fully phased out, or back
+pub const HEISENBUG_GHOST_ALPHA: f32 = 70.0; // its opacity when fully phased out
+
 // Charger AI — the beetle's third behaviour. It patrols slowly until the player
 // steps into its sight line on the same floor, rears up as a telegraph, then
 // dashes. Slamming into a wall or a ledge ends the dash early.
@@ -150,7 +161,8 @@ pub const MAX_SPARKS: usize = 64; // Maximum number of falling sparks
 // Scoring
 pub const POINTS_PER_STOMP: i32 = 100;
 pub const POINTS_PER_BEETLE: i32 = 200; // awarded only on the killing blow
-pub const INITIAL_LIVES: i32 = 3;
+pub const POINTS_PER_HEISENBUG: i32 = 300;
+pub const INITIAL_LIVES: i32 = 3; // spare lives: PM still plays on at 0, and the game ends when he loses that one
 pub const BASE_HEALTH: i32 = 3; // hit points per life, before the Extra Hit Point upgrade
 pub const DISK_PICKUP_POINTS: i32 = 100; // awarded for grabbing a level's upgrade disk
 
@@ -171,6 +183,7 @@ pub const PLATFORM_COLOR = rl.Color{ .r = 60, .g = 90, .b = 60, .a = 255 }; // P
 pub const PLAYER_COLOR = rl.Color{ .r = 100, .g = 180, .b = 255, .a = 255 }; // Bright blue (programmer)
 pub const BUG_COLOR = rl.Color{ .r = 200, .g = 80, .b = 80, .a = 255 }; // Red bug
 pub const BEETLE_COLOR = rl.Color{ .r = 60, .g = 170, .b = 75, .a = 255 }; // Green beetle carapace
+pub const HEISENBUG_COLOR = rl.Color{ .r = 150, .g = 80, .b = 215, .a = 255 }; // Purple heisenbug
 pub const TRACE_COLOR = rl.Color{ .r = 180, .g = 150, .b = 50, .a = 255 }; // Gold PCB traces
 pub const CHIP_COLOR = rl.Color{ .r = 40, .g = 40, .b = 45, .a = 255 }; // IC chip black
 pub const HUD_COLOR = rl.Color{ .r = 0, .g = 255, .b = 128, .a = 255 }; // Green terminal text
@@ -183,6 +196,7 @@ pub fn upgradeColor(upgrade: Upgrade) rl.Color {
         .extra_hp => .{ .r = 255, .g = 95, .b = 130, .a = 255 }, // Pink-red
         .hack => .{ .r = 195, .g = 120, .b = 255, .a = 255 }, // Violet
         .double_jump => .{ .r = 80, .g = 210, .b = 255, .a = 255 }, // Cyan
+        .force_push => .{ .r = 95, .g = 140, .b = 255, .a = 255 }, // Blue
     };
 }
 
@@ -202,13 +216,20 @@ pub const HACK_LAUNCH_SPEED: f32 = 900.0; // pixels/second, straight up
 pub const HACK_LAUNCH_DRIFT: f32 = 160.0; // sideways pixels/second for a bug at the platform's edge
 pub const HACK_LAUNCH_TIME: f32 = 1.2; // seconds a launched bug flies before it is gone
 
+// Force Push upgrade. The slam is fast enough to make every stomp a power stomp, but no
+// faster than this, or PM could pass right through a moving platform between two frames.
+pub const SLAM_SPEED: f32 = 750.0; // pixels/second, straight down
+pub const SHOCKWAVE_RANGE: f32 = 80.0; // pixels either side of where PM lands
+pub const SHOCKWAVE_HEIGHT: f32 = 24.0; // how far a bug's feet may be above or below his
+pub const SHOCKWAVE_TIME: f32 = 0.35; // seconds the wave is drawn for
+
 // Background parallax
 pub const BG_PARALLAX_FACTOR: f32 = 0.15; // Far background scrolls at 15% of camera speed
 pub const BG_CHIP_PARALLAX_FACTOR: f32 = 0.25; // Mid-layer IC chips scroll at 25% (closer than traces)
 pub const BG_CHIP_COUNT: usize = 8; // Number of decorative IC chips in background
 
 // Level dimensions — compile-time maximums for array sizing
-pub const MAX_LEVEL_WIDTH: i32 = 200; // Max tiles wide (3200 px)
+pub const MAX_LEVEL_WIDTH: i32 = 320; // Max tiles wide (5120 px)
 pub const MAX_LEVEL_HEIGHT: i32 = 160; // Max tiles tall (2560 px) — supports tall vertical levels
 
 // Default level dimensions (used when no level data specifies otherwise)

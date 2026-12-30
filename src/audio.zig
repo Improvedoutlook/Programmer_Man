@@ -36,6 +36,15 @@ var upgrade_installed_loaded: bool = false;
 var coffee_sound: rl.Sound = undefined;
 var coffee_loaded: bool = false;
 
+// The heat draining a hit point, and a hot spot bursting (see generatePopWave).
+var overheat_sound: rl.Sound = undefined;
+var overheat_loaded: bool = false;
+// Bursts often overlap, so they take turns with a few different sounds.
+const POP_VARIANTS = 3;
+var pop_sounds: [POP_VARIANTS]rl.Sound = undefined;
+var next_pop: usize = 0;
+var pop_loaded: bool = false;
+
 // Bugs being launched off a hacked platform (see generateHackLaunchWave).
 var hack_launch_sound: rl.Sound = undefined;
 var hack_launch_loaded: bool = false;
@@ -81,6 +90,18 @@ pub fn loadSfx() void {
     coffee_sound = rl.loadSoundFromWave(coffee_wave);
     rl.unloadWave(coffee_wave);
     coffee_loaded = true;
+
+    const overheat_wave = generateJingleWave(overheat_jingle);
+    overheat_sound = rl.loadSoundFromWave(overheat_wave);
+    rl.unloadWave(overheat_wave);
+    overheat_loaded = true;
+
+    for (&pop_sounds, 0..) |*sound, variant| {
+        const pop_wave = generatePopWave(@intCast(variant));
+        sound.* = rl.loadSoundFromWave(pop_wave);
+        rl.unloadWave(pop_wave);
+    }
+    pop_loaded = true;
 
     const hack_wave = generateHackLaunchWave();
     hack_launch_sound = rl.loadSoundFromWave(hack_wave);
@@ -195,6 +216,91 @@ pub fn playCoffee(volume: f32) void {
     rl.playSound(coffee_sound);
 }
 
+/// Play the falling alarm of the heat draining a hit point. `volume` is 0.0 to 1.0.
+pub fn playOverheat(volume: f32) void {
+    if (!overheat_loaded) return;
+    if (overheat_sound.frameCount == 0) return;
+    rl.setSoundVolume(overheat_sound, volume);
+    rl.playSound(overheat_sound);
+}
+
+/// Play a hot spot bursting. `volume` is 0.0 to 1.0.
+pub fn playPop(volume: f32) void {
+    if (!pop_loaded) return;
+    const sound = pop_sounds[next_pop];
+    next_pop = (next_pop + 1) % POP_VARIANTS;
+    if (sound.frameCount == 0) return;
+    rl.setSoundVolume(sound, volume);
+    rl.playSound(sound);
+}
+
+/// Synthesize a burst of flame: a whoosh of air over a low roar, with embers
+/// crackling as it dies down. It is all filtered noise, because any steady pitch
+/// sounds electronic. Each `variant` crackles differently. Same format as
+/// generatePowWave.
+fn generatePopWave(variant: u32) rl.Wave {
+    const sample_rate: u32 = 22050;
+    const sr_f: f32 = @floatFromInt(sample_rate);
+    const duration: f32 = 0.7;
+    const frame_count: u32 = @intFromFloat(sr_f * duration);
+
+    var wave = rl.Wave{
+        .frameCount = frame_count,
+        .sampleRate = sample_rate,
+        .sampleSize = 16,
+        .channels = 1,
+        .data = undefined,
+    };
+
+    const data_size = frame_count * @sizeOf(i16);
+    wave.data = @ptrCast(rl.memAlloc(@intCast(data_size)));
+    const samples: [*]i16 = @ptrCast(@alignCast(wave.data));
+
+    var prng = std.Random.DefaultPrng.init(0xF12E + variant);
+    const random = prng.random();
+
+    // Each is noise through two low-pass filters in a row.
+    var air = [2]f32{ 0, 0 };
+    var roar = [2]f32{ 0, 0 };
+    var ember: f32 = 0; // loudness of the crackle now sounding
+    var flicker: f32 = 1;
+    var flicker_target: f32 = 1;
+
+    var i: u32 = 0;
+    while (i < frame_count) : (i += 1) {
+        const t: f32 = @as(f32, @floatFromInt(i)) / sr_f;
+        const progress: f32 = t / duration;
+        const noise = random.float(f32) * 2.0 - 1.0;
+
+        // The whoosh is brightest as the flame leaps up, then dulls.
+        const flare = @min(t / 0.05, 1.0) * @exp(-t * 7.0);
+        const air_blend = 0.12 + 0.42 * flare;
+        air[0] += (noise - air[0]) * air_blend;
+        air[1] += (air[0] - air[1]) * air_blend;
+        roar[0] += (noise - roar[0]) * 0.09;
+        roar[1] += (roar[0] - roar[1]) * 0.09;
+
+        // Flames gutter unevenly, so drift to a new loudness every 35 ms or so.
+        if (random.float(f32) < 1.0 / (0.035 * sr_f)) flicker_target = 0.45 + 0.75 * random.float(f32);
+        flicker += (flicker_target - flicker) * 0.006;
+
+        // Embers snap at random, about 45 a second. Most are faint, a few are sharp.
+        if (random.float(f32) < 45.0 / sr_f) {
+            const strength = random.float(f32);
+            ember = @max(ember, 0.25 + 1.15 * strength * strength * strength);
+        }
+        const crackle = (noise - air[0]) * ember;
+        ember *= 0.975; // gone in a few milliseconds
+
+        const attack = @min(t / 0.012, 1.0);
+        const fade = (1.0 - progress) * (1.0 - progress); // reaches zero at the end
+        const flame = (air[1] * 2.4 + roar[1] * 1.6) * flicker * attack * fade;
+        samples[i] = @intFromFloat(std.math.tanh(flame + crackle * (1.0 - progress)) * 24000.0);
+    }
+
+    return wave;
+}
+
 /// A run of evenly spaced notes. The last one rings until `duration`.
 const Jingle = struct {
     notes: []const f32, // Hz
@@ -217,6 +323,14 @@ const coffee_jingle = Jingle{
     .note_time = 0.08,
     .duration = 0.5,
     .decay = 10.0,
+};
+
+/// Two alarm beeps and a power-down: A5 A5 D5 G4.
+const overheat_jingle = Jingle{
+    .notes = &.{ 880.00, 880.00, 587.33, 392.00 },
+    .note_time = 0.09,
+    .duration = 0.55,
+    .decay = 9.0,
 };
 
 /// A longer, more triumphant climb that dips before the top: G4 C5 E5 G5 E5 C6.
@@ -424,6 +538,18 @@ pub fn unloadSfx() void {
     }
     coffee_loaded = false;
 
+    if (overheat_loaded and overheat_sound.frameCount > 0) {
+        rl.unloadSound(overheat_sound);
+    }
+    overheat_loaded = false;
+
+    if (pop_loaded) {
+        for (pop_sounds) |sound| {
+            if (sound.frameCount > 0) rl.unloadSound(sound);
+        }
+    }
+    pop_loaded = false;
+
     if (hack_launch_loaded and hack_launch_sound.frameCount > 0) {
         rl.unloadSound(hack_launch_sound);
     }
@@ -448,6 +574,8 @@ pub const ChiptunePlayer = struct {
 
     // Add Music field for file-based playback
     music: rl.Music,
+    /// Evens out this track's loudness against the others (see trackGain).
+    gain: f32 = 1.0,
     is_playing: bool,
     play_timer: f32,
 
@@ -487,7 +615,7 @@ pub const ChiptunePlayer = struct {
 
     pub fn play(self: *Self) void {
         // For MP3:
-        rl.setMusicVolume(self.music, config.MUSIC_VOLUME);
+        rl.setMusicVolume(self.music, config.MUSIC_VOLUME * self.gain);
         rl.playMusicStream(self.music);
 
         // For chiptune (uncomment when switching back):
@@ -526,6 +654,12 @@ pub const ChiptunePlayer = struct {
         }
     }
 
+    /// "Just Move" was mastered two to three times louder than the other levels'
+    /// tracks, and would drown out the sound effects.
+    fn trackGain(path: []const u8) f32 {
+        return if (std.mem.endsWith(u8, path, "/just_move.mp3")) 0.45 else 1.0;
+    }
+
     /// Switch to a different music track at runtime.
     /// Stops and unloads the current stream, then loads and plays the new one.
     /// If loading fails, the player is left in a stopped state with the old
@@ -541,6 +675,7 @@ pub const ChiptunePlayer = struct {
         // Load the new stream
         if (rl.loadMusicStream(path)) |new_music| {
             self.music = new_music;
+            self.gain = trackGain(path);
             self.play();
         } else |_| {
             // Loading failed — mark as not playing.

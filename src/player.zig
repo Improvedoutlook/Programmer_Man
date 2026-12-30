@@ -101,6 +101,7 @@ pub const Player = struct {
     score: i32,
     health: i32,
     invincible_timer: f32,
+    heat: f32, // 0 is cool; at 1 it costs a hit point (see updateHeat)
     upgrades: UpgradeSet, // abilities installed this run; kept across deaths and levels
 
     // Spawn point (tile coordinates) — updated per level so respawn returns here
@@ -143,6 +144,7 @@ pub const Player = struct {
             .score = 0,
             .health = config.BASE_HEALTH,
             .invincible_timer = 0,
+            .heat = 0,
             .upgrades = .{},
             .spawn_tile_x = config.SPAWN_TILE_X,
             .spawn_tile_y = config.SPAWN_TILE_Y,
@@ -164,6 +166,7 @@ pub const Player = struct {
         self.air_jump_ready = true;
         self.slamming = false;
         self.health = self.maxHealth();
+        self.heat = 0;
         self.invincible_timer = 2.0; // Brief invincibility after respawn
     }
 
@@ -497,6 +500,12 @@ pub const Player = struct {
         // Take damage only if not invincible
         if (self.invincible_timer > 0) return;
 
+        // Still have health, just give invincibility frames
+        if (!self.loseHitPoint()) self.invincible_timer = 1.5; // seconds
+    }
+
+    /// Returns whether that was the last one, so that PM respawned or died.
+    fn loseHitPoint(self: *Self) bool {
         self.health -= 1;
 
         if (self.health <= 0) {
@@ -507,10 +516,23 @@ pub const Player = struct {
             } else {
                 self.state = .dead;
             }
-        } else {
-            // Still have health, just give invincibility frames
-            self.invincible_timer = 1.5; // 1.5 seconds of invincibility after taking damage
+            return true;
         }
+        return false;
+    }
+
+    /// Heat up in a `hot` level, or cool off. Returns whether the heat just cost a hit
+    /// point, which it does even while PM is invincible, and without knocking him back.
+    pub fn updateHeat(self: *Self, dt: f32, hot: bool) bool {
+        if (!hot or self.upgrades.has(.cooldown)) {
+            self.heat = @max(self.heat - dt / config.HEAT_COOL_TIME, 0);
+            return false;
+        }
+        self.heat += dt / config.HEAT_FILL_TIME;
+        if (self.heat < 1) return false;
+        self.heat = config.HEAT_AFTER_DRAIN;
+        _ = self.loseHitPoint();
+        return true;
     }
 
     /// Take a hit from something at `source_x`, and get knocked away from it.
@@ -771,6 +793,35 @@ test "the life at 0 is still played, and losing it ends the game" {
     }
     try std.testing.expect(player.state == .dead);
     try std.testing.expectEqual(@as(i32, 0), player.lives);
+}
+
+test "heat drains the battery bit by bit, and Cooldown stops it for good" {
+    const dt: f32 = 1.0 / 60.0;
+    var player = Player.init();
+    for (0..60 * 60) |_| try std.testing.expect(!player.updateHeat(dt, false)); // not a hot level
+
+    // The first hit point goes after HEAT_FILL_TIME, and the rest come sooner.
+    player.invincible_timer = 100; // no help against heat
+    var frames: f32 = 0;
+    while (!player.updateHeat(dt, true)) frames += 1;
+    try std.testing.expectApproxEqAbs(config.HEAT_FILL_TIME, frames * dt, 0.1);
+    try std.testing.expectEqual(config.BASE_HEALTH - 1, player.health);
+    frames = 0;
+    while (!player.updateHeat(dt, true)) frames += 1;
+    try std.testing.expectApproxEqAbs(config.HEAT_FILL_TIME * (1 - config.HEAT_AFTER_DRAIN), frames * dt, 0.1);
+    try std.testing.expectEqual(config.BASE_HEALTH - 2, player.health);
+
+    // The last one costs a life, and PM starts the next one cool.
+    while (!player.updateHeat(dt, true)) {}
+    try std.testing.expectEqual(config.INITIAL_LIVES - 1, player.lives);
+    try std.testing.expectEqual(player.maxHealth(), player.health);
+    try std.testing.expectEqual(@as(f32, 0), player.heat);
+
+    player.heat = 0.9;
+    player.installUpgrade(.cooldown);
+    for (0..60 * 60) |_| try std.testing.expect(!player.updateHeat(dt, true));
+    try std.testing.expectEqual(@as(f32, 0), player.heat);
+    try std.testing.expectEqual(player.maxHealth(), player.health);
 }
 
 test "falling in a pit costs one life at once, even while invincible" {

@@ -15,6 +15,7 @@ const Watcher = @import("enemy.zig").Watcher;
 const terminal_sprite = @import("terminal_sprite.zig");
 const AiType = @import("tilemap.zig").AiType;
 const SparkManager = @import("hazards.zig").SparkManager;
+const HotSpotManager = @import("hazards.zig").HotSpotManager;
 const MovingPlatformManager = @import("platform.zig").MovingPlatformManager;
 const HackManager = @import("hack.zig").HackManager;
 const audio = @import("audio.zig");
@@ -179,6 +180,10 @@ const credit_lines = [_]CreditLine{
     .{ .text = "music by BossLevelVGM", .size = 24, .color = credit_body },
     .{ .text = "https://BossLevelVGM.com", .size = 18, .color = credit_dim },
     .{ .text = "Mink Pohawk", .size = 20, .color = credit_track },
+    .{ .text = "", .size = 24, .color = credit_body },
+
+    .{ .text = "Trevor Lentz", .size = 24, .color = credit_body },
+    .{ .text = "Just Move", .size = 20, .color = credit_track },
     .{ .text = "", .size = 50, .color = credit_body },
 
     .{ .text = "And finally...", .size = 28, .color = credit_body },
@@ -207,6 +212,9 @@ pub const Game = struct {
     tilemap: Tilemap,
     bugs: BugManager,
     sparks: SparkManager,
+    hot_spots: HotSpotManager = .{},
+    /// An overheating level: PM's battery drains until he has Cooldown.
+    hot: bool = false,
     moving_platforms: MovingPlatformManager,
     hacks: HackManager,
     camera: Camera,
@@ -263,7 +271,7 @@ pub const Game = struct {
     pause_scroll: f32,
 
     const Self = @This();
-    const MAX_LEVELS: u8 = 5; // Total number of levels (Level 1 = index 0, ..., Level 5 = index 4)
+    const MAX_LEVELS: u8 = 6; // Total number of levels (Level 1 = index 0, ..., Level 6 = index 5)
 
     pub fn init() Self {
         // Audio device is initialized in main.zig
@@ -396,6 +404,7 @@ pub const Game = struct {
             2 => "assets/data/level3.json",
             3 => "assets/data/level4.json",
             4 => "assets/data/level5.json",
+            5 => "assets/data/level6.json",
             else => "",
         };
     }
@@ -408,6 +417,7 @@ pub const Game = struct {
             2 => "assets/music/lone_fighter.mp3",
             3 => "assets/music/transmission.mp3",
             4 => "assets/music/mink_pohawk.mp3",
+            5 => "assets/music/just_move.mp3",
             else => "assets/music/lost_in_hyperspace.mp3",
         };
     }
@@ -424,8 +434,10 @@ pub const Game = struct {
         // Reset bugs
         self.bugs.reset();
 
-        // Reset sparks
+        // Reset sparks, hot spots and heat
         self.sparks.reset();
+        self.hot_spots.reset();
+        self.hot = false;
 
         // Reset moving platforms
         self.moving_platforms.reset();
@@ -466,6 +478,7 @@ pub const Game = struct {
             2 => .core_chamber,
             3 => .silicon_ascent,
             4 => .rollback,
+            5 => .thermal,
             else => .motherboard,
         });
 
@@ -501,8 +514,9 @@ pub const Game = struct {
         self.player.facing_right = spawn_x * 2 < self.tilemap.level_width; // into the level
         self.state = .playing;
 
-        // The final level's new bug is the only one with a trick to it.
+        // Things with a trick to them get a word of warning.
         if (level == 4) self.showToast("Heisenbugs vanish when you look at them. Turn your back!", .{});
+        if (self.overheating()) self.showToast("It's running hot! Find COOLDOWN.EXE to save your battery", .{});
 
         // Snap the camera onto the new spawn point. Without this, the camera
         // keeps the previous level's position, and the very first frame after a
@@ -555,6 +569,8 @@ pub const Game = struct {
         }
         self.coffees = level_data.coffees;
         self.coffee_count = level_data.coffee_count;
+        for (level_data.pops[0..level_data.pop_count]) |pop| self.hot_spots.spawn(pop);
+        self.hot = level_data.hot;
         spawn_x.* = level_data.player_spawn_x;
         spawn_y.* = level_data.player_spawn_y;
     }
@@ -903,6 +919,8 @@ pub const Game = struct {
 
         // Check player-spark collisions
         self.sparks.checkPlayerCollision(&self.player);
+        self.updateHotSpots(dt);
+        self.updateHeat(dt);
 
         // Check for player death (game over)
         if (self.player.state == .dead) {
@@ -974,6 +992,29 @@ pub const Game = struct {
         self.player.addScore(self.bugs.shockwave(self.player.x, self.player.y));
         self.shake_timer = config.SCREEN_SHAKE_DURATION;
         audio.playPowStomp(config.SFX_VOLUME);
+    }
+
+    fn updateHotSpots(self: *Self, dt: f32) void {
+        const view = self.camera.getWorldOffset();
+        const in_view = rl.Rectangle{ .x = view.x, .y = view.y, .width = config.VIEW_WIDTH, .height = config.VIEW_HEIGHT };
+        if (self.hot_spots.update(dt, self.all_bugs_defeated, in_view)) audio.playPop(config.SFX_VOLUME * 0.35);
+        self.hot_spots.checkPlayerCollision(&self.player);
+    }
+
+    /// Whether the heat is draining PM's battery.
+    fn overheating(self: *const Self) bool {
+        return self.hot and !self.player.upgrades.has(.cooldown);
+    }
+
+    fn updateHeat(self: *Self, dt: f32) void {
+        if (self.player.state == .dead) return;
+        if (!self.player.updateHeat(dt, self.hot)) return;
+        audio.playOverheat(config.SFX_VOLUME);
+        if (self.carriedUpgrade() == .cooldown) {
+            self.showToast("Overheating! Install COOLDOWN.EXE in the Server Room", .{});
+        } else {
+            self.showToast("Overheating! Battery -1", .{});
+        }
     }
 
     /// Track the hack target, and reward PM for any bugs a hack launches.
@@ -1259,6 +1300,7 @@ pub const Game = struct {
 
             // Render sparks (behind bugs and player)
             self.sparks.render(self.tile_texture);
+            self.hot_spots.render();
 
             // Render enemies
             self.bugs.render(self.bug_texture);
@@ -1271,17 +1313,21 @@ pub const Game = struct {
                 const rect = self.player.getRect();
                 rl.drawRectangleRec(rect, config.PLAYER_COLOR);
             }
+            if (self.hot and self.player.upgrades.has(.cooldown)) self.renderFrost();
         }
         self.camera.rl_camera.end();
         // Restore the un-jittered offset for the next frame's follow/clamp logic.
         self.camera.rl_camera.offset = base_offset;
 
         // === Screen-space rendering (HUD & overlays — not affected by camera) ===
+        if (self.overheating()) self.renderHeatGlow();
+
         // The pause screen is a full-screen menu and reuses the same corners as
         // the HUD, so the HUD steps aside for it rather than showing through the
         // dim behind the controls list.
         if (self.state != .paused) {
             self.player.renderHUD(self.has_gamepad, self.gamepad_name);
+            if (self.hot) self.renderHeatGauge();
 
             // Two-task status line under the HUD (bugs remaining + system state).
             self.renderTaskStatus();
@@ -1314,6 +1360,56 @@ pub const Game = struct {
         touch.render(self.state);
     }
 
+    /// The heat closing in from the edges of the screen, stronger as the gauge fills.
+    fn renderHeatGlow(self: *const Self) void {
+        const heat = self.player.heat;
+        const pulse = 0.5 + 0.5 * @sin(self.tilemap.background_time * (3.0 + 5.0 * heat));
+        const edge = rl.Color{ .r = 255, .g = 70, .b = 20, .a = @intFromFloat(25.0 + 70.0 * heat + 30.0 * heat * pulse) };
+        const clear = rl.Color{ .r = 255, .g = 70, .b = 20, .a = 0 };
+        const w = config.GAME_WIDTH;
+        const h = config.GAME_HEIGHT;
+        const size = 110;
+        rl.drawRectangleGradientV(0, 0, w, size, edge, clear);
+        rl.drawRectangleGradientV(0, h - size, w, size, clear, edge);
+        rl.drawRectangleGradientH(0, 0, size, h, edge, clear);
+        rl.drawRectangleGradientH(w - size, 0, size, h, clear, edge);
+    }
+
+    /// Beside the battery, which it drains each time it fills up.
+    fn renderHeatGauge(self: *const Self) void {
+        const x: i32 = 130;
+        const y: i32 = 58;
+        if (!self.overheating()) {
+            rl.drawText("COOLED", x, y + 2, 16, config.upgradeColor(.cooldown));
+            return;
+        }
+        const heat = self.player.heat;
+        const urgent = heat > 0.75 and @mod(self.tilemap.background_time, 0.3) < 0.15;
+        const color = rl.Color{ .r = 255, .g = @intFromFloat(190.0 - 140.0 * heat), .b = 50, .a = 255 };
+        rl.drawText("HEAT", x, y + 2, 16, if (urgent) rl.Color.white else color);
+        const bar_x = x + 48;
+        const bar_w: i32 = 100;
+        rl.drawRectangle(bar_x, y, bar_w + 4, 20, .{ .r = 215, .g = 225, .b = 235, .a = 255 });
+        rl.drawRectangle(bar_x + 2, y + 2, bar_w, 16, .{ .r = 14, .g = 18, .b = 26, .a = 255 });
+        rl.drawRectangle(bar_x + 2, y + 2, @intFromFloat(heat * @as(f32, bar_w)), 16, if (urgent) rl.Color.white else color);
+    }
+
+    /// Flecks of frost falling off PM while Cooldown protects him.
+    fn renderFrost(self: *const Self) void {
+        const color = config.upgradeColor(.cooldown);
+        for (0..6) |i| {
+            const n: f32 = @floatFromInt(i);
+            const fall = @mod(self.tilemap.background_time * 0.7 + n * 0.37, 1.0);
+            const side = @sin(n * 2.4 + self.tilemap.background_time) * 17.0;
+            rl.drawRectangleRec(.{
+                .x = self.player.x + side - 1,
+                .y = self.player.y - 46.0 + 46.0 * fall,
+                .width = 2,
+                .height = 2,
+            }, .{ .r = color.r, .g = color.g, .b = color.b, .a = @intFromFloat(230.0 * (1.0 - fall)) });
+        }
+    }
+
     // --- Level selector (all in the 800x600 framebuffer) --------------------
     const LevelCard = struct { name: [:0]const u8, blurb: [:0]const u8, dark: rl.Color, light: rl.Color };
 
@@ -1324,6 +1420,7 @@ pub const Game = struct {
         .{ .name = "Lone Fighter", .blurb = "Jumping bugs in the core chamber", .dark = .{ .r = 70, .g = 24, .b = 34, .a = 255 }, .light = .{ .r = 255, .g = 122, .b = 96, .a = 255 } },
         .{ .name = "Silicon Ascent", .blurb = "A long climb up the heatsink tower", .dark = .{ .r = 40, .g = 38, .b = 82, .a = 255 }, .light = .{ .r = 172, .g = 160, .b = 255, .a = 255 } },
         .{ .name = "The Rollback", .blurb = "Right to left, back to the first commit", .dark = .{ .r = 66, .g = 44, .b = 20, .a = 255 }, .light = .{ .r = 255, .g = 194, .b = 92, .a = 255 } },
+        .{ .name = "Thermal Runaway", .blurb = "Running hot. Cool down or lose your battery", .dark = .{ .r = 92, .g = 26, .b = 16, .a = 255 }, .light = .{ .r = 255, .g = 128, .b = 72, .a = 255 } },
     };
 
     const back_button = rl.Rectangle{ .x = 84, .y = 548, .width = 120, .height = 38 };
@@ -1331,7 +1428,7 @@ pub const Game = struct {
     const pause_levels_button = rl.Rectangle{ .x = config.GAME_WIDTH - 84 - 176, .y = config.GAME_HEIGHT - 58, .width = 176, .height = 38 };
 
     fn levelRow(level: usize) rl.Rectangle {
-        return .{ .x = 84, .y = 96 + 82 * @as(f32, @floatFromInt(level)), .width = config.GAME_WIDTH - 168, .height = 72 };
+        return .{ .x = 84, .y = 88 + 69 * @as(f32, @floatFromInt(level)), .width = config.GAME_WIDTH - 168, .height = 62 };
     }
 
     fn drawMenuButton(rect: rl.Rectangle, label: [:0]const u8) void {
@@ -1346,7 +1443,7 @@ pub const Game = struct {
         const dim = rl.Color{ .r = 130, .g = 160, .b = 150, .a = 255 };
 
         const title = "SELECT A LEVEL";
-        rl.drawText(title, @divTrunc(config.GAME_WIDTH - rl.measureText(title, 40), 2), 32, 40, config.HUD_COLOR);
+        rl.drawText(title, @divTrunc(config.GAME_WIDTH - rl.measureText(title, 40), 2), 28, 40, config.HUD_COLOR);
 
         for (level_cards, 0..) |card, level| {
             const row = levelRow(level);
@@ -1355,12 +1452,12 @@ pub const Game = struct {
             const selected = level == self.selected_level;
 
             rl.drawRectangleRec(row, if (selected) card.dark else .{ .r = 18, .g = 25, .b = 31, .a = 255 });
-            rl.drawRectangle(x, y, 72, 72, card.dark);
+            rl.drawRectangle(x, y, 72, 62, card.dark);
             var number: [4]u8 = undefined;
             const digit = std.fmt.bufPrintZ(&number, "{d}", .{level + 1}) catch "?";
-            rl.drawText(digit, x + 36 - @divTrunc(rl.measureText(digit, 40), 2), y + 17, 40, card.light);
-            rl.drawText(card.name, x + 92, y + 12, 24, if (selected) rl.Color.white else card.light);
-            rl.drawText(card.blurb, x + 92, y + 44, 16, if (selected) card.light else dim);
+            rl.drawText(digit, x + 36 - @divTrunc(rl.measureText(digit, 40), 2), y + 12, 40, card.light);
+            rl.drawText(card.name, x + 92, y + 9, 24, if (selected) rl.Color.white else card.light);
+            rl.drawText(card.blurb, x + 92, y + 38, 16, if (selected) card.light else dim);
 
             if (selected) {
                 rl.drawRectangleLinesEx(row, 3, card.light);
@@ -1379,7 +1476,10 @@ pub const Game = struct {
             line.writer().print("{s}{s}", .{ if (i > 0) ", " else "", upgrade.fileName() }) catch {};
         }
         buf[line.pos] = 0;
-        rl.drawText(buf[0..line.pos :0], 84, 514, 16, dim);
+        const text = buf[0..line.pos :0];
+        var size: i32 = 16;
+        while (size > 10 and rl.measureText(text, size) > config.GAME_WIDTH - 168) size -= 1;
+        rl.drawText(text, 84, 514, size, dim);
 
         drawMenuButton(back_button, "BACK");
         if (self.selecting_from_pause) {
@@ -2436,7 +2536,7 @@ test "every level has its own music, and the file is there" {
 
 test "every level shows its own background" {
     var game = testGame();
-    for ([_]@TypeOf(game.tilemap.background_theme){ .motherboard, .cooling_bay, .core_chamber, .silicon_ascent, .rollback }, 0..) |theme, level| {
+    for ([_]@TypeOf(game.tilemap.background_theme){ .motherboard, .cooling_bay, .core_chamber, .silicon_ascent, .rollback, .thermal }, 0..) |theme, level| {
         game.loadLevel(@intCast(level));
         try std.testing.expectEqual(theme, game.tilemap.background_theme);
     }
@@ -2444,7 +2544,7 @@ test "every level shows its own background" {
 
 test "every level's terminal stands on a platform" {
     var game = testGame();
-    for ([_]u8{ 0, 1, 2, 3, 4, 99 }) |level| { // 99 is the hardcoded fallback
+    for ([_]u8{ 0, 1, 2, 3, 4, 5, 99 }) |level| { // 99 is the hardcoded fallback
         game.loadLevel(level);
         const terminal = game.terminal_pos.?;
         for ([_]i32{ 0, 1 }) |column| {
@@ -2705,20 +2805,30 @@ const TestReach = struct {
 
 // PM can get to everything he has to, and back again.
 test "Level 5 can be finished with no upgrades, from right to left" {
-    const Place = struct { x: i32, y: i32 };
     var game = testGame();
     game.loadLevel(4);
-    const terminal = game.terminal_pos.?;
     try std.testing.expect(game.player.spawn_tile_x * 10 > game.tilemap.level_width * 9);
-    try std.testing.expect(terminal.x < @divTrunc(game.tilemap.level_width, 10));
+    try std.testing.expect(game.terminal_pos.?.x < @divTrunc(game.tilemap.level_width, 10));
     try std.testing.expect(!game.player.facing_right);
+    try expectFinishable(&game);
+}
 
+test "Level 6 can be finished with no upgrades" {
+    var game = testGame();
+    game.loadLevel(5);
+    try expectFinishable(&game);
+}
+
+/// From either end of the level, PM can get to every bug and everything he needs.
+fn expectFinishable(game: *const Game) !void {
+    const Place = struct { x: i32, y: i32 };
+    const terminal = game.terminal_pos.?;
     const start = Place{ .x = game.player.spawn_tile_x, .y = game.player.spawn_tile_y };
     const end = Place{ .x = terminal.x + 1, .y = terminal.y + 2 };
     const reach = try std.testing.allocator.create(TestReach);
     defer std.testing.allocator.destroy(reach);
     for ([_]Place{ start, end }) |from| {
-        reach.explore(&game, &.{}, from.x, from.y);
+        reach.explore(game, &.{}, from.x, from.y);
         const door = game.server_door_pos.?;
         for ([_]Place{ start, end, .{ .x = door.x, .y = door.y + 2 }, .{ .x = game.disk.?.x, .y = game.disk.?.y + 1 } }) |to| {
             errdefer std.debug.print("from {d},{d}: no way to {d},{d}\n", .{ from.x, from.y, to.x, to.y });
@@ -2740,7 +2850,84 @@ test "every level fits the engine's limits" {
         try std.testing.expect(data.bug_count < tilemap_builder.MAX_SPAWN_ENTRIES);
         try std.testing.expect(data.spark_count <= SparkManager.MAX_SPAWN_POINTS);
         try std.testing.expect(data.moving_platform_count < tilemap_builder.MAX_MOVING_PLATFORMS);
+        try std.testing.expect(data.pop_count < tilemap_builder.MAX_POPS);
+        for (data.pops[0..data.pop_count]) |pop| {
+            errdefer std.debug.print("level {d}: hot spot at {d},{d}\n", .{ level + 1, pop.tile_x, pop.tile_y });
+            try std.testing.expect(!tilemap.isSolid(pop.tile_x, pop.tile_y));
+            try std.testing.expect(tilemap.isSolid(pop.tile_x, pop.tile_y + 1));
+        }
     }
+}
+
+test "only Level 6 is hot, and installing its disk stops the heat" {
+    const dt: f32 = 1.0 / 60.0;
+    var game = testGame();
+    for (0..Game.MAX_LEVELS) |level| {
+        game.loadLevel(@intCast(level));
+        try std.testing.expectEqual(level == 5, game.hot);
+        try std.testing.expectEqual(level == 5, game.hot_spots.count > 0);
+    }
+
+    // Waiting around drains the battery, but not while paused or in the Server Room.
+    // The one bug left is at the far end, so that nothing else can hurt him.
+    game.bugs.bugs[0] = game.bugs.bugs[game.bugs.count - 1];
+    game.bugs.count = 1;
+    const seconds: usize = @intFromFloat(config.HEAT_FILL_TIME + 1);
+    for (0..seconds * 60) |_| game.updatePlaying(dt, testInput(false));
+    try std.testing.expectEqual(config.BASE_HEALTH - 1, game.player.health);
+    const heat = game.player.heat;
+    game.state = .paused;
+    for (0..60) |_| game.updatePaused(dt, testInput(false));
+    try std.testing.expectEqual(heat, game.player.heat);
+
+    game.state = .playing;
+    const door = game.server_door_pos.?;
+    game.player.x = @floatFromInt(door.x * config.TILE_SIZE + 8);
+    game.player.y = @floatFromInt((door.y + 2) * config.TILE_SIZE);
+    game.disk.?.state = .carried;
+    game.player.invincible_timer = 5;
+    try std.testing.expect(testEnterRoom(&game));
+    testUseRoom(&game, TEST_ROOM_KIOSK, 3.0);
+    testUseRoom(&game, TEST_ROOM_DOOR, 0.1);
+    try std.testing.expect(!game.overheating());
+    game.player.invincible_timer = 1000;
+    for (0..seconds * 60) |_| game.updatePlaying(dt, testInput(false));
+    try std.testing.expectEqual(config.BASE_HEALTH - 1, game.player.health);
+    try std.testing.expectEqual(@as(f32, 0), game.player.heat);
+
+    // The upgrade is part of the run, and a new run is hot again.
+    game.startRun(5);
+    try std.testing.expect(game.overheating());
+}
+
+test "the heat can end the game" {
+    var game = testGame();
+    game.loadLevel(5);
+    game.player.lives = 0;
+    game.player.health = 1;
+    game.player.heat = 0.9999;
+    game.updatePlaying(1.0 / 60.0, testInput(false));
+    try std.testing.expectEqual(GameState.game_over, game.state);
+}
+
+test "Level 6 has a use for the earlier movement upgrades" {
+    var game = testGame();
+    game.loadLevel(5);
+    const reach = try std.testing.allocator.create(TestReach);
+    defer std.testing.allocator.destroy(reach);
+
+    // The pit can be crossed without its moving platforms, but only with a double jump.
+    game.moving_platforms.reset();
+    reach.explore(&game, &.{.high_jump}, 182, 34);
+    try std.testing.expect(!reach.stands(203, 34));
+    reach.explore(&game, &.{ .high_jump, .double_jump }, 182, 34);
+    try std.testing.expect(reach.stands(203, 34));
+
+    // The coffee over the far deck takes a high jump.
+    reach.explore(&game, &.{}, 210, 34);
+    try std.testing.expect(!reach.stands(209, 27));
+    reach.explore(&game, &.{.high_jump}, 210, 34);
+    try std.testing.expect(reach.stands(209, 27));
 }
 
 test "every level has coffee on ledges PM can get to with the upgrades he could own by then" {

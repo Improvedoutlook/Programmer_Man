@@ -88,10 +88,15 @@ fn paletteFor(variant: u8) Palette {
             .floor = .{ .r = 20, .g = 18, .b = 34, .a = 255 },
             .accent = .{ .r = 150, .g = 200, .b = 240, .a = 255 },
         },
-        else => .{ // The Rollback - warm brown walls, gold accents
+        4 => .{ // The Rollback - warm brown walls, gold accents
             .wall = .{ .r = 50, .g = 36, .b = 24, .a = 255 },
             .floor = .{ .r = 30, .g = 21, .b = 14, .a = 255 },
             .accent = .{ .r = 240, .g = 190, .b = 90, .a = 255 },
+        },
+        else => .{ // Thermal Runaway - scorched red walls, ember accents
+            .wall = .{ .r = 58, .g = 22, .b = 18, .a = 255 },
+            .floor = .{ .r = 34, .g = 13, .b = 11, .a = 255 },
+            .accent = .{ .r = 255, .g = 116, .b = 62, .a = 255 },
         },
     };
 }
@@ -115,7 +120,7 @@ fn lightSignal(time: f32, seed: i32, index: i32, chaos: bool, speed: f32) f32 {
 }
 
 pub const ServerRoom = struct {
-    variant: u8, // = current level (0..4): selects palette + decor
+    variant: u8, // = current level (0..5): selects palette + decor
     pm_x: f32, // PM's x in room space; y is fixed on the floor
     pm_vx: f32,
     facing_right: bool,
@@ -125,6 +130,7 @@ pub const ServerRoom = struct {
     script_state: ScriptState,
     script_timer: f32,
     lines_shown: usize,
+    heat: f32, // 1 until the script is done, then falls to 0 (shown by variant 5's thermometer)
     disk: ?Upgrade, // the disk PM brought in, or null if he has none
     install_state: InstallState,
     install_timer: f32,
@@ -146,6 +152,7 @@ pub const ServerRoom = struct {
             .script_state = if (already_optimized) .done else .idle,
             .script_timer = 0,
             .lines_shown = if (already_optimized) script_lines.len else 0,
+            .heat = if (already_optimized) 0 else 1,
             .disk = carried,
             .install_state = .idle,
             .install_timer = 0,
@@ -198,6 +205,9 @@ pub const ServerRoom = struct {
                 self.thumbs_up_left = 0;
             }
         }
+
+        // An optimized room cools down gradually.
+        if (self.script_state == .done) self.heat = @max(self.heat - dt / config.ROOM_COOL_TIME, 0);
 
         // Reveal the script one line per interval; finish once past the last.
         if (self.script_state == .running) {
@@ -347,7 +357,7 @@ pub const ServerRoom = struct {
                 }
                 rl.drawRectangle(x + 24, y + 4, 9, 9, if (beacon_on) pal.accent else term_dim);
             },
-            else => {
+            4 => {
                 // The Rollback - the commit history on a wall screen: main, and a branch
                 // that was merged back in.
                 const x: i32 = 408;
@@ -368,6 +378,32 @@ pub const ServerRoom = struct {
                     const color = if (merged) branch else pal.accent;
                     if (lit) rl.drawCircleV(.{ .x = cx, .y = cy }, 9, withAlpha(color, 70));
                     rl.drawCircleV(.{ .x = cx, .y = cy }, 5, if (lit) color else withAlpha(color, 110));
+                }
+            },
+            else => {
+                // Thermal Runaway - a big thermometer, in the red until the script is
+                // done. Then it sinks from red through amber to blue.
+                const x: i32 = 424;
+                const y: i32 = 78;
+                const height: i32 = 148;
+                rl.drawRectangle(x, y, 60, height, .{ .r = 72, .g = 48, .b = 44, .a = 255 });
+                rl.drawRectangle(x + 4, y + 4, 52, height - 8, .{ .r = 16, .g = 11, .b = 12, .a = 255 });
+                const heat = self.heat * self.heat * (3 - 2 * self.heat); // eases in and out
+                const hot = rl.Color{ .r = 255, .g = 66, .b = 40, .a = 255 };
+                const warm = rl.Color{ .r = 255, .g = 190, .b = 90, .a = 255 };
+                const cool = rl.Color{ .r = 110, .g = 215, .b = 235, .a = 255 };
+                const color = if (heat > 0.5) rl.colorLerp(warm, hot, heat * 2 - 1) else rl.colorLerp(cool, warm, heat * 2);
+                const tube_top = y + 14;
+                const bulb_y = y + height - 24;
+                const level: f32 = 0.3 + heat * (0.56 + 0.1 * lightSignal(time, 5, 0, true, 1)); // jitters while hot
+                const filled: i32 = @intFromFloat(level * @as(f32, @floatFromInt(bulb_y - tube_top)));
+                rl.drawRectangle(x + 17, tube_top, 10, bulb_y - tube_top, .{ .r = 52, .g = 44, .b = 48, .a = 255 });
+                rl.drawRectangle(x + 17, bulb_y - filled, 10, filled, color);
+                rl.drawCircle(x + 22, bulb_y, 16, withAlpha(color, 60));
+                rl.drawCircle(x + 22, bulb_y, 12, color);
+                for (0..8) |i| {
+                    const tick_y = tube_top + 4 + @as(i32, @intCast(i)) * 12;
+                    rl.drawRectangle(x + 32, tick_y, if (i % 2 == 0) 14 else 8, 2, if (i < 2) rl.Color{ .r = 255, .g = 90, .b = 60, .a = 255 } else withAlpha(rl.Color.white, 110));
                 }
             },
         }
@@ -632,6 +668,22 @@ test "an already optimized room never finishes the script again" {
     const seen = testVisit(&room, AT_TERMINAL, 10.0);
     try std.testing.expectEqual(@as(u32, 0), seen.scripts);
     try std.testing.expectEqual(ScriptState.done, room.script_state);
+}
+
+test "the room cools down gradually once the script is done" {
+    var room = ServerRoom.enter(5, false, null);
+    while (room.script_state != .done) {
+        try std.testing.expectEqual(@as(f32, 1), room.heat);
+        _ = testVisit(&room, AT_TERMINAL, 0.01); // a single frame
+    }
+    try std.testing.expect(room.heat > 0.95);
+    _ = testVisit(&room, AT_TERMINAL, config.ROOM_COOL_TIME / 2);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), room.heat, 0.05);
+    _ = testVisit(&room, AT_TERMINAL, config.ROOM_COOL_TIME);
+    try std.testing.expectEqual(@as(f32, 0), room.heat);
+
+    // Coming back later, it is already cool.
+    try std.testing.expectEqual(@as(f32, 0), ServerRoom.enter(5, true, null).heat);
 }
 
 test "a full install is reported exactly once, and the kiosk won't take the disk again" {

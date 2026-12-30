@@ -158,6 +158,20 @@ pub const CHARGE_COOLDOWN: f32 = 1.3; // recovery before it can charge again
 // Hazard parameters
 pub const MAX_SPARKS: usize = 64; // Maximum number of falling sparks
 
+// Hot spots: worn-out places on a platform that keep popping (hazards.zig). They lie quiet,
+// crackle as a warning, then burst. Only the burst hurts.
+pub const POP_QUIET_TIME: f32 = 1.5; // seconds
+pub const POP_WARNING_TIME: f32 = 0.7;
+pub const POP_BURST_TIME: f32 = 0.4;
+pub const POP_WIDTH: f32 = 14.0; // the burst's size, in world pixels. A jump clears it.
+pub const POP_HEIGHT: f32 = 40.0;
+
+// Heat, in levels marked `hot`. The gauge fills, and each time it is full it costs a hit
+// point. The Cooldown upgrade empties it for good.
+pub const HEAT_FILL_TIME: f32 = 25.0; // seconds from cold to full
+pub const HEAT_AFTER_DRAIN: f32 = 0.25; // where the gauge drops back to, so the next one comes sooner
+pub const HEAT_COOL_TIME: f32 = 1.5; // seconds for the upgrade to empty a full gauge
+
 // Scoring
 pub const POINTS_PER_STOMP: i32 = 100;
 pub const POINTS_PER_BEETLE: i32 = 200; // awarded only on the killing blow
@@ -197,6 +211,7 @@ pub fn upgradeColor(upgrade: Upgrade) rl.Color {
         .hack => .{ .r = 195, .g = 120, .b = 255, .a = 255 }, // Violet
         .double_jump => .{ .r = 80, .g = 210, .b = 255, .a = 255 }, // Cyan
         .force_push => .{ .r = 95, .g = 140, .b = 255, .a = 255 }, // Blue
+        .cooldown => .{ .r = 175, .g = 235, .b = 245, .a = 255 }, // Frost
     };
 }
 
@@ -262,6 +277,7 @@ pub const STORY_FADE_TIME: f32 = 1.0; // seconds to fade a panel in or out
 // Server Room scene
 pub const ROOM_WALK_SPEED: f32 = 160.0; // pixels/second — PM's stroll inside the room
 pub const SCRIPT_LINE_INTERVAL: f32 = 0.45; // seconds between optimize.sh output lines
+pub const ROOM_COOL_TIME: f32 = 4.0; // seconds Level 6's room thermometer takes to drop once the script is done
 pub const OPTIMIZE_BONUS: i32 = 500; // score awarded for running the optimizing script
 pub const DISK_INSTALL_TIME: f32 = 2.0; // seconds the upgrade terminal takes to install a disk
 pub const THUMBS_UP_TIME: f32 = 1.0; // seconds PM gives the player a thumbs up for a new upgrade

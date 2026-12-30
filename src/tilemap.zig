@@ -23,6 +23,7 @@ pub const BackgroundTheme = enum {
     core_chamber,
     silicon_ascent, // Level 4 — vertical hardware climb
     rollback, // Level 5 - back through the commit history, right to left
+    thermal, // Level 6 - the overheating part of the machine
 };
 
 pub const Tilemap = struct {
@@ -226,6 +227,7 @@ pub const Tilemap = struct {
             .core_chamber => self.renderCoreChamberBackground(lw, lh),
             .silicon_ascent => self.renderSiliconAscentBackground(lw, lh),
             .rollback => self.renderRollbackBackground(lw, lh),
+            .thermal => self.renderThermalBackground(lw, lh),
         }
     }
 
@@ -512,8 +514,9 @@ pub const Tilemap = struct {
 
             rl.drawTriangle(
                 .{ .x = center_x + @cos(angle) * root_radius, .y = center_y + @sin(angle) * root_radius },
-                .{ .x = center_x + @cos(left_angle) * tip_radius, .y = center_y + @sin(left_angle) * tip_radius },
+                // Counterclockwise on screen, or raylib doesn't draw it.
                 .{ .x = center_x + @cos(right_angle) * tip_radius, .y = center_y + @sin(right_angle) * tip_radius },
+                .{ .x = center_x + @cos(left_angle) * tip_radius, .y = center_y + @sin(left_angle) * tip_radius },
                 blade_color,
             );
         }
@@ -773,6 +776,56 @@ pub const Tilemap = struct {
         }
     }
 
+    /// Glowing heat pipes and stalled fans over a red-hot floor. Once the system is
+    /// optimized, the fans get back up to speed.
+    fn renderThermalBackground(self: *const Self, lw: i32, lh: i32) void {
+        const time = self.background_time;
+        const hot = rl.Color{ .r = 255, .g = 96, .b = 36, .a = 255 };
+        rl.drawRectangleGradientV(0, 0, lw, lh, .{ .r = 26, .g = 10, .b = 16, .a = 255 }, .{ .r = 74, .g = 18, .b = 12, .a = 255 });
+        self.drawCircuitMesh(lw, lh, 104, 136, .{ .r = 74, .g = 28, .b = 26, .a = 140 }, withAlpha(hot, 60));
+
+        // Heat pipes, brightest at the bottom, with pulses of heat climbing them.
+        var i: i32 = 0;
+        while (i * 176 < lw) : (i += 1) {
+            const x = i * 176 + 34;
+            const glow = self.lightSignal(i * 29, i, 1.6, 0);
+            rl.drawRectangle(x - 9, 0, 34, lh, .{ .r = 40, .g = 18, .b = 22, .a = 150 });
+            rl.drawRectangleGradientV(x, 0, 16, lh, withAlpha(hot, 14), withAlpha(hot, @intFromFloat(70.0 + 45.0 * glow)));
+            const trip: f32 = @floatFromInt(lh + 160);
+            const climbed = @mod(time * 70.0 + @as(f32, @floatFromInt(i)) * 277.0, trip);
+            rl.drawRectangleGradientV(x + 3, lh - @as(i32, @intFromFloat(climbed)), 10, 80, .{ .r = 255, .g = 190, .b = 90, .a = 120 }, withAlpha(hot, 0));
+        }
+
+        // Fans and temperature readouts, in staggered rows.
+        const speed: f32 = if (self.system_optimized) 6.0 else 0.35;
+        var row: i32 = 0;
+        while (row * 230 + 110 < lh) : (row += 1) {
+            i = 0;
+            while (i * 352 < lw) : (i += 1) {
+                const x = i * 352 + 138 + @mod(row, 2) * 176;
+                const y = row * 230 + 110;
+                self.drawCoolingFan(x, y, 38, 6, speed, .{ .r = 70, .g = 30, .b = 32, .a = 190 }, .{ .r = 150, .g = 74, .b = 54, .a = 190 });
+
+                const readout = rl.Color{ .r = 255, .g = 132, .b = 70, .a = @intFromFloat(90.0 + 110.0 * self.lightSignal(row * 17 + i, i, 2.4, 0)) };
+                rl.drawRectangle(x - 27, y + 58, 54, 20, .{ .r = 16, .g = 8, .b = 10, .a = 200 });
+                rl.drawRectangleLines(x - 27, y + 58, 54, 20, withAlpha(hot, 90));
+                const labels = [_][:0]const u8{ "104 C", "98 C", "112 C", "ERR" };
+                const label = labels[@intCast(@mod(row * 3 + i, 4))];
+                rl.drawText(label, x - @divTrunc(rl.measureText(label, 10), 2), y + 63, 10, readout);
+            }
+        }
+
+        // Embers drifting up.
+        i = 0;
+        while (i * 46 < lw) : (i += 1) {
+            const seed = self.hashFloat(i);
+            const trip: f32 = @floatFromInt(lh);
+            const up = @mod(time * (24.0 + 40.0 * seed) + seed * trip * 7.0, trip);
+            const sway = @sin(time * 1.4 + seed * 40.0) * 10.0;
+            rl.drawRectangleRec(.{ .x = @as(f32, @floatFromInt(i * 46)) + sway, .y = trip - up, .width = 3, .height = 3 }, .{ .r = 255, .g = 170, .b = 80, .a = @intFromFloat(170.0 * (1.0 - up / trip)) });
+        }
+    }
+
     fn withAlpha(color: rl.Color, alpha: u8) rl.Color {
         return .{ .r = color.r, .g = color.g, .b = color.b, .a = alpha };
     }
@@ -856,6 +909,8 @@ const JsonMovingPlatform = struct {
     speed: f32 = 1.0,
     phase: f32 = 0.0,
 };
+/// `x` and `y` are the tile it bursts in, so its platform is at y + 1.
+const JsonPop = struct { x: i32, y: i32, phase: f32 = 0.0 };
 const JsonDisk = struct { x: i32, y: i32, upgrade: []const u8 };
 const JsonLevelSchema = struct {
     name: []const u8,
@@ -879,6 +934,10 @@ const JsonLevelSchema = struct {
     disk: ?JsonDisk = null,
     // Optional - cups of coffee, each refilling a hit point.
     coffee: []const JsonCoord = &.{},
+    // Optional - hot spots that keep bursting out of the floor.
+    pops: []const JsonPop = &.{},
+    // Optional - an overheating level, which drains PM's battery until he has Cooldown.
+    hot: bool = false,
 };
 
 pub const MAX_SPAWN_ENTRIES: usize = 64;
@@ -936,6 +995,11 @@ pub const MAX_COFFEES: usize = 8;
 
 pub const CoffeeSpawn = struct { tile_x: i32, tile_y: i32 };
 
+pub const MAX_POPS: usize = 64;
+
+/// A hot spot. `phase` is where in its cycle it starts, 0 to 1.
+pub const PopSpawn = struct { tile_x: i32, tile_y: i32, phase: f32 };
+
 pub const MAX_HACK_PADS: usize = 16;
 
 /// A platform marked `hackable`, in tiles. `x2` is exclusive, as in the JSON.
@@ -964,6 +1028,9 @@ pub const LevelData = struct {
     hack_pad_count: usize,
     coffees: [MAX_COFFEES]CoffeeSpawn,
     coffee_count: usize,
+    pops: [MAX_POPS]PopSpawn,
+    pop_count: usize,
+    hot: bool,
 };
 
 fn jsonAiType(name: []const u8) AiType {
@@ -1060,6 +1127,9 @@ fn parseLevelJson(tilemap: *Tilemap, alloc: std.mem.Allocator, json_bytes: []con
         .hack_pad_count = 0,
         .coffees = undefined,
         .coffee_count = 0,
+        .pops = undefined,
+        .pop_count = 0,
+        .hot = level.hot,
     };
 
     // Optional Server Room door
@@ -1083,6 +1153,12 @@ fn parseLevelJson(tilemap: *Tilemap, alloc: std.mem.Allocator, json_bytes: []con
         if (result.coffee_count >= MAX_COFFEES) break;
         result.coffees[result.coffee_count] = .{ .tile_x = cup.x, .tile_y = cup.y };
         result.coffee_count += 1;
+    }
+
+    for (level.pops) |pop| {
+        if (result.pop_count >= MAX_POPS) break;
+        result.pops[result.pop_count] = .{ .tile_x = pop.x, .tile_y = pop.y, .phase = pop.phase };
+        result.pop_count += 1;
     }
 
     // Collect bug spawns
@@ -1253,6 +1329,7 @@ test "every shipped level has its disk resting on a platform" {
         .{ .path = "assets/data/level3.json", .upgrade = .hack },
         .{ .path = "assets/data/level4.json", .upgrade = .double_jump },
         .{ .path = "assets/data/level5.json", .upgrade = .force_push },
+        .{ .path = "assets/data/level6.json", .upgrade = .cooldown },
     };
     for (expected) |level| {
         var tilemap = Tilemap.initDefault();
@@ -1264,13 +1341,14 @@ test "every shipped level has its disk resting on a platform" {
     }
 }
 
-test "Levels 3 to 5 have hackable platforms, each with a bug on it" {
+test "Levels 3 to 6 have hackable platforms, each with a bug on it" {
     const expected = [_]struct { path: []const u8, pads: usize }{
         .{ .path = "assets/data/level1.json", .pads = 0 },
         .{ .path = "assets/data/level2.json", .pads = 0 },
         .{ .path = "assets/data/level3.json", .pads = 5 },
         .{ .path = "assets/data/level4.json", .pads = 5 },
         .{ .path = "assets/data/level5.json", .pads = 7 },
+        .{ .path = "assets/data/level6.json", .pads = 4 },
     };
     for (expected) |level| {
         var tilemap = Tilemap.initDefault();

@@ -18,10 +18,12 @@ Programmer_Man is a retro-style platformer where you play as a programmer naviga
 - **Hardware-themed visuals**: PCB traces, chips, capacitors, and more
 - **Bug enemies**: Patrol-type enemies that can be defeated by jumping on them
 - **Green beetles**: A tougher, armored second species — two stomps to kill, and each one behaves differently (patrol, high jumper, or a charger that locks on and dashes at you)
-- **Heisenbugs**: Purple one-eyed bugs on Level 5 that vanish while you look at them and creep up on you when you turn your back
+- **Heisenbugs**: Purple one-eyed bugs on Levels 5 and 6 that vanish while you look at them and creep up on you when you turn your back
 - **Power stomp**: Landing on a bug at high fall speed triggers a screen shake and double points; stomping two bugs at once doubles the bounce
 - **Server Room dual objective**: each level's background lights flicker chaotically until you find the level's door, enter the Server Room, and run the optimizing script — squashing all bugs *and* optimizing the system are both required before the PR terminal activates
-- **Upgrade disks**: each level hides one floppy disk; carry it to the Server Room and install it to gain a new ability for the rest of the run — High Jump, an Extra Hit Point, Hack, Double Jump, and Force Push
+- **Upgrade disks**: each level hides one floppy disk; carry it to the Server Room and install it to gain a new ability for the rest of the run — High Jump, an Extra Hit Point, Hack, Double Jump, Force Push, and Cooldown
+- **Hot spots**: Worn-out places on Level 6's platforms that crackle, then burst. Wait for the quiet part of the beat and go past
+- **Heat**: Level 6 is overheating, which slowly drains your battery until you install Cooldown
 - **Moving platforms**: Horizontal and vertical platforms that carry the player
 - **Scoring system**: +100 points per red bug, +200 per green beetle, +300 per heisenbug (2x on a power stomp), +500 for optimizing the system, +100 for finding a disk, +250 for installing it
 - **Lives and hit points**: 3 spare lives, and you still play on at 0; each has 3 hit points (4 with the Extra Hit Point upgrade), shown as a battery meter. Losing one restarts you at the beginning of the level
@@ -144,7 +146,7 @@ Notes:
 - Stomping gives you a small bounce (60% of a jump's launch speed)
 - Stomping while falling fast (power stomp) shakes the screen and awards double points
 - Stomping two bugs at the same spot at once gives an extra bounce
-- Touching a bug from the side or below, or being hit by a falling spark, costs one hit point
+- Touching a bug from the side or below, or being hit by a falling spark or a bursting hot spot, costs one hit point
 - Losing every hit point costs a life, and so does falling into a pit. Lose one with `LIVES: 0` showing and the game is over
 - A cup of coffee refills one hit point. At full health it stays where it is for later
 - A hit knocks you back a little, without taking away control
@@ -157,7 +159,7 @@ Notes:
 | Stomps to kill | 1 | 2 | 1, but only while you look away |
 | Score | 100 | 200 (only on the killing blow) | 300 |
 | Speed | Fast patrol | Slow — until its shell cracks, then ~1.7x | Slow; frozen while you face it |
-| Count | Common | Rarer; 3–5 per level | Level 5 only |
+| Count | Common | Rarer; 3–12 per level | Levels 5 and 6 |
 
 The green beetle is the armored one from the title art. The first stomp only
 cracks its shell: it flips onto its back for about ¾ of a second — harmless and
@@ -181,6 +183,15 @@ freezes and phases out: you pass right through each other, so it can neither hur
 nor be stomped. Turn your back and it turns solid and creeps toward you. Let it come,
 then hop straight up and land on it. Hack and Force Push hit it either way.
 
+### Heat and hot spots
+
+Level 6, "Thermal Runaway", is a part of the system that is running hot.
+
+- **Heat**: the HEAT gauge beside the battery fills in 25 seconds, then costs one hit point and drops back to a quarter full, so the next one follows about 19 seconds later. It keeps going while you are invincible, and the last hit point costs a life. Pausing or being in the Server Room stops it. Installing `COOLDOWN.EXE` empties the gauge for good.
+- **Hot spots**: scorched, cracked places where the bugs have worn through the platform. Each one lies quiet for 1.5 seconds, crackles for 0.7, then bursts for 0.4, always on the same beat. Only the burst hurts. Once every bug is gone, they die down.
+
+The numbers to tune are the `HEAT_` and `POP_` constants in `src/config.zig`. In a level file, `"hot": true` turns on the heat, and `"pops"` lists the hot spots.
+
 ### Server Room
 - Every level starts "bugged": background LEDs, board lights, and data buses flicker randomly
 - Find the door near the middle of the level and enter the Server Room
@@ -201,11 +212,12 @@ Server Room, and insert it at the upgrade kiosk.
 | 3 | `HACK.SH` | Hack a marked platform to launch every bug on it off the screen |
 | 4 | `DOUBLE_JUMP.BIN` | One extra jump in mid-air, refreshed by landing or stomping |
 | 5 | `FORCE_PUSH.SH` | Slam straight down from mid-air: any bug you land on takes a power stomp, and a shock wave stomps every bug within 5 tiles on that floor |
+| 6 | `COOLDOWN.EXE` | Heat no longer drains your battery. It always works; there is no button to press |
 
 - Disks are optional: every level can be finished without them.
 - An installed upgrade lasts for the whole run. It survives losing a life and changing levels, and is lost on a game over or after the credits.
 - A carried disk also survives losing a life, but finishing the level without installing it forfeits that upgrade for the run.
-- **Hack** works on the platforms with circuit lines on Levels 3, 4, and 5. Get within about 12 tiles of one with a bug on it and it is highlighted; hack it, and after a short charge the bugs are launched for their normal points (a power stomp still pays double). The platform then needs 6 seconds to recharge.
+- **Hack** works on the platforms with circuit lines on Levels 3 to 6. Get within about 12 tiles of one with a bug on it and it is highlighted; hack it, and after a short charge the bugs are launched for their normal points (a power stomp still pays double). The platform then needs 6 seconds to recharge.
 
 ## Building
 
@@ -384,9 +396,9 @@ static host:
 
 ✅ **Playable & Integrated**: Core gameplay systems are implemented and playable. Raylib rendering is integrated — tilemap, background, player sprite, and procedural enemy/tile rendering all work.  
 ✅ **Audio**: SFX and music playback are supported and asset files are included under `assets/audio/` and `assets/music/`.  
-✅ **Levels**: Five levels are provided as JSON (`level1.json`–`level5.json`) with a hardcoded fallback builder. Level 4 is "Silicon Ascent", a vertical climb, and Level 5 is "The Rollback", which runs right to left through solid walls, two shafts, a tunnel, lifts, and moving platforms. It is the longest level, with 49 bugs.  
+✅ **Levels**: Six levels are provided as JSON (`level1.json`–`level6.json`) with a hardcoded fallback builder. Level 4 is "Silicon Ascent", a vertical climb, and Level 5 is "The Rollback", which runs right to left through solid walls, two shafts, a tunnel, lifts, and moving platforms. It is the longest level, with 49 bugs. Level 6, "Thermal Runaway", is overheating, with 41 bugs and hot spots all along the way.  
 ✅ **Server Room**: Each level has a dual objective (squash bugs + optimize the system via a Server Room terminal), with per-level room variants and chaotic/ordered background lighting.  
-✅ **Upgrades**: One disk per level, installed in the Server Room, for five permanent abilities.
+✅ **Upgrades**: One disk per level, installed in the Server Room, for six permanent abilities.
 
 ### What's Implemented
 
@@ -395,13 +407,13 @@ static host:
 - ✅ Three enemy species: red bugs (1 stomp), armored green beetles (2 stomps), and heisenbugs (untouchable while observed)
 - ✅ Tile-based AABB collision and collision resolution
 - ✅ Stomp mechanic, bounce, and scoring (+100 per bug, +200 per beetle, +300 per heisenbug)
-- ✅ Upgrade disks (`upgrades.zig`) — High Jump, Extra Hit Point, Hack, Double Jump, and Force Push, found in the levels and installed at the Server Room kiosk
-- ✅ Hackable platforms (`hack.zig`) on Levels 3, 4, and 5 — targeting, charge, launch, and cooldown
+- ✅ Upgrade disks (`upgrades.zig`) — High Jump, Extra Hit Point, Hack, Double Jump, Force Push, and Cooldown, found in the levels and installed at the Server Room kiosk
+- ✅ Hackable platforms (`hack.zig`) on Levels 3 to 6 — targeting, charge, launch, and cooldown
 - ✅ Lives, health, respawn, and invincibility frames
 - ✅ HUD (score, lives, health/status, game over UI)
-- ✅ Level loading from JSON with a fallback builder (5 levels)
+- ✅ Level loading from JSON with a fallback builder (6 levels)
 - ✅ Moving platforms (horizontal & vertical, carry player, per-level phase offsets)
-- ✅ Hazards (falling sparks) and environmental interactions
+- ✅ Hazards (falling sparks, bursting hot spots, and heat) and environmental interactions
 - ✅ Camera with render-to-texture scaling, window resizing, and world-bounds clamping
 - ✅ Graphics rendering (procedural tiles/enemies; player sprite support)
 - ✅ Audio playback (SFX and music streaming)
@@ -432,7 +444,7 @@ tile-based-raylib-game/
 │   ├── enemy.zig       # Bug enemy AI
 │   ├── tilemap.zig     # Level tiles, collision, JSON level loading
 │   ├── platform.zig    # Moving platform logic & player carry
-│   ├── hazards.zig     # Environmental hazards (sparks)
+│   ├── hazards.zig     # Environmental hazards (sparks, hot spots)
 │   ├── serverroom.zig  # Server Room scene — optimizing-script terminal, upgrade kiosk, per-level variants
 │   ├── upgrades.zig    # Upgrade types, the set PM owns, names & descriptions
 │   ├── hack.zig        # Hackable platforms — targeting, charge, launch, cooldown
@@ -447,14 +459,15 @@ tile-based-raylib-game/
 │   │   ├── level2.json
 │   │   ├── level3.json
 │   │   ├── level4.json # "Silicon Ascent" — vertical climb level
-│   │   ├── level5.json # "The Rollback" — right-to-left finale
+│   │   ├── level5.json # "The Rollback" — right-to-left level
+│   │   ├── level6.json # "Thermal Runaway" — overheating finale
 │   │   ├── gamecontrollerdb.txt
 │   │   └── tileset.json
 │   ├── audio/
 │   │   ├── jump.wav
 │   │   ├── pounce.wav
 │   │   └── stomp.wav
-│   ├── music/          # Title, origin-story, level, victory, server-room, and credits tracks (11 files)
+│   ├── music/          # Title, origin-story, level, victory, server-room, and credits tracks (12 files)
 │   ├── images/
 │   │   ├── PM_OpeningImage.png
 │   │   ├── PM_OriginStory1..6.png # Drawn by tools/make_origin_story.py
@@ -509,8 +522,8 @@ tile-based-raylib-game/
 ## Future Enhancements (Post Phase 1)
 
 - [ ] Expand sprite coverage and animations (enemies, tiles, VFX)
-- [ ] More levels with progressive difficulty (beyond the included 5)
-- [x] Permanent upgrades (High Jump, Extra Hit Point, Hack, Double Jump, Force Push)
+- [ ] More levels with progressive difficulty (beyond the included 6)
+- [x] Permanent upgrades (High Jump, Extra Hit Point, Hack, Double Jump, Force Push, Cooldown)
 - [ ] Temporary power-ups (speed boost, shield, etc.)
 - [ ] Save/load system
 - [ ] High score tracking and leaderboards
@@ -531,6 +544,7 @@ This project is licensed under the MIT License.
 
 The music belongs to its artists, who are listed in the end credits. Level 5's track,
 "Mink Pohawk", is music by BossLevelVGM: [BossLevelVGM.com](https://BossLevelVGM.com).
+Level 6's track, "Just Move", is by Trevor Lentz.
 
 ## Notes
 

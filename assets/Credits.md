@@ -18,6 +18,9 @@ Jordan Trudgett
 -Amber Forest (piano)
 Tad Miller
 
+-Just Move
+Trevor Lentz
+
 -Hands in the origin story art, traced from the generic-hand 3D model
 WebXR Input Profiles, Copyright (c) 2019 Amazon, MIT License
 https://github.com/immersive-web/webxr-input-profiles

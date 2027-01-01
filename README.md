@@ -31,7 +31,8 @@ Programmer_Man is a retro-style platformer where you play as a programmer naviga
 - **Opening screen**: Animated title screen with music
 - **Level select**: Play any level from the start. It opens from the title screen, the pause menu, and after a game over. A later level starts you with the upgrades from the levels before it
 - **Origin story**: Leave the title screen alone for 30 seconds and it tells how PM ended up inside the computer, in six illustrated panels with their own music (press any button to skip back to the title screen)
-- **End credits**: Scrolling credits roll with its own music after the final level (hold jump to speed them up)
+- **High scores**: The ten best scores are kept between sessions, and the pause menu shows them. Make the list, on a game over, by beating the game, or by exiting from the pause menu, and you enter your initials by typing them, with a controller, or by tap
+- **End credits**: Scrolling credits roll with its own music after the final level, high scores included (hold jump to speed them up)
 - **Flexible input**: Keyboard, gamepad (desktop **and** in the browser), and on-screen touch controls
 - **Plays everywhere**: Native desktop build plus a WebAssembly build that runs in any browser — including tablets/phones via touch
 
@@ -52,6 +53,9 @@ Programmer_Man is a retro-style platformer where you play as a programmer naviga
 | Pause | `P` or `Escape` | Start | ❚❚ button (top-right) |
 | Level select (while paused) | `Enter` or `E`; or scroll down to the button and confirm, or click it | `X` / Square; or scroll down to the button and press `A` / Cross | LEVEL SELECT button |
 | Choose a level | `↑` / `↓` and `Enter`, or the mouse; `Escape`, or BACK below the last level, goes back | D-pad / left stick and `A` / Cross; `B` / Circle goes back | Tap a level |
+| High scores (while paused) | Scroll down to the buttons, then `→` and `Enter`, or click it | Same, with the D-pad / left stick and `A` / Cross | HIGH SCORES button |
+| Restart the level as a new run (while paused) | `R` twice, or the RESTART button twice | RESTART button twice | RESTART button twice |
+| Exit to the title screen (while paused) | EXIT button twice | EXIT button twice | EXIT button twice |
 | Try again (after game over) | `R` | `X` / Square | Tap anywhere / TRY AGAIN button |
 | Speed up the credits | Hold `Space`, `W`, or `↑` | Hold `A` / Cross | Hold anywhere |
 
@@ -192,6 +196,10 @@ The **heisenbug** changes when it is observed. While Programmer_Man faces it, it
 freezes and phases out: you pass right through each other, so it can neither hurt you
 nor be stomped. Turn your back and it turns solid and creeps toward you. Let it come,
 then hop straight up and land on it. Hack and Force Stomp hit it either way.
+
+### High scores
+Scores stay on the device they were earned on: `%LOCALAPPDATA%\Programmer_Man\highscores.txt` on Windows,
+and the browser's `localStorage` on the web. Delete the file, or clear the site's data, to reset them.
 
 ### Heat and hot spots
 
@@ -459,6 +467,7 @@ tile-based-raylib-game/
 │   ├── upgrades.zig    # Upgrade types, the set PM owns, names & descriptions
 │   ├── hack.zig        # Hackable platforms — targeting, charge, launch, cooldown
 │   ├── story.zig       # Origin story panels, text & timing
+│   ├── highscores.zig  # Top ten table, saving it, and the initials keypad
 │   ├── audio.zig       # Music + SFX playback
 │   ├── background.zig  # Parallax/background effects
 │   ├── gamecontrollerdb.txt # Extra controller mappings

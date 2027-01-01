@@ -32,6 +32,7 @@ pub const Action = enum {
 /// Input for menus, kept apart from the gameplay bindings (Up is a jump in play).
 pub const MenuInput = struct {
     step: i32 = 0, // -1 up, 1 down: one per press, or per push of the stick
+    step_x: i32 = 0, // likewise, -1 left, 1 right
     confirm: bool = false,
     back: bool = false,
     submit: bool = false, // the Confirm binding alone, never a touch gesture
@@ -39,8 +40,18 @@ pub const MenuInput = struct {
     pointer_pressed: bool = false,
 };
 
+/// Input for entering initials, where the letter keys are letters and nothing else.
+pub const InitialsInput = struct {
+    typed: [3]u8 = .{ 0, 0, 0 }, // capitals and digits typed this frame; 0 for none
+    step_x: i32 = 0,
+    step_y: i32 = 0, // 1 is down
+    pick: bool = false,
+    erase: bool = false,
+};
+
 pub const FrameInput = struct {
     menu: MenuInput = .{},
+    initials: InitialsInput = .{},
     move_x: f32,
     jump_pressed: bool,
     jump_down: bool,
@@ -137,6 +148,8 @@ const RAW_HAT_DOWN: u8 = 4;
 const RAW_HAT_UP: u8 = 1;
 
 var menu_direction: i32 = 0; // which way up/down was held last frame
+var initials_direction_x: i32 = 0; // likewise, for entering initials
+var initials_direction_y: i32 = 0;
 
 pub fn init() void {
     if (initialized) return;
@@ -185,6 +198,8 @@ pub fn poll() FrameInput {
     };
 
     input.menu = readMenuInput(gamepad, input.submit_pressed);
+    input.initials = readInitialsInput(gamepad);
+    input.menu.step_x = input.initials.step_x;
 
     // Merge on-screen touch controls (web only). The JUMP button doubles as
     // "submit" so a touch player can confirm the PR by jumping into the terminal;
@@ -248,6 +263,56 @@ fn readMenuInput(gamepad: ?GamepadInfo, submit: bool) MenuInput {
         if (menu.pointer_pressed or moved.x != 0 or moved.y != 0) menu.pointer = mouseInGame();
     }
     return menu;
+}
+
+fn readInitialsInput(gamepad: ?GamepadInfo) InitialsInput {
+    var initials = InitialsInput{
+        .pick = rl.isKeyPressed(.enter) or rl.isKeyPressed(.kp_enter),
+        .erase = rl.isKeyPressed(.backspace),
+    };
+
+    // A held key repeats its character, so only listen on frames with a new key press.
+    const new_key = for (std.enums.values(rl.KeyboardKey)) |key| {
+        if (rl.isKeyPressed(key)) break true;
+    } else false;
+    if (new_key) {
+        for (&initials.typed) |*slot| slot.* = while (true) {
+            const c = rl.getCharPressed();
+            if (c == 0) break 0;
+            if (c < 128 and std.ascii.isAlphanumeric(@intCast(c))) break std.ascii.toUpper(@intCast(c));
+        };
+    }
+
+    var x: f32 = 0;
+    var y: f32 = 0;
+    if (rl.isKeyDown(.left)) x -= 1;
+    if (rl.isKeyDown(.right)) x += 1;
+    if (rl.isKeyDown(.up)) y -= 1;
+    if (rl.isKeyDown(.down)) y += 1;
+    if (gamepad) |info| {
+        if (gamepad_connect_grace == 0) {
+            const pad = info.index;
+            if (rl.isGamepadButtonPressed(pad, .right_face_down) or rl.isGamepadButtonPressed(pad, .right_face_left)) initials.pick = true;
+            if (rl.isGamepadButtonPressed(pad, .right_face_right)) initials.erase = true;
+            if (rl.isGamepadButtonDown(pad, .left_face_left)) x -= 1;
+            if (rl.isGamepadButtonDown(pad, .left_face_right)) x += 1;
+            if (rl.isGamepadButtonDown(pad, .left_face_up)) y -= 1;
+            if (rl.isGamepadButtonDown(pad, .left_face_down)) y += 1;
+            x += rl.getGamepadAxisMovement(pad, .left_x);
+            y += rl.getGamepadAxisMovement(pad, .left_y);
+            if (use_raw_fallback) {
+                if (raw_hat_cur & RAW_HAT_LEFT != 0) x -= 1;
+                if (raw_hat_cur & RAW_HAT_RIGHT != 0) x += 1;
+                if (raw_hat_cur & RAW_HAT_UP != 0) y -= 1;
+                if (raw_hat_cur & RAW_HAT_DOWN != 0) y += 1;
+                if (isRawActionPressed(.jump) or isRawActionPressed(.submit)) initials.pick = true;
+                if (raw_btn_cur[RAW_B] != 0 and raw_btn_prev[RAW_B] == 0) initials.erase = true;
+            }
+        }
+    }
+    initials.step_x = menuStep(x, &initials_direction_x);
+    initials.step_y = menuStep(y, &initials_direction_y);
+    return initials;
 }
 
 /// One step for each new push in a direction; holding it does not repeat.
@@ -351,7 +416,8 @@ const shared_reference = [_]ReferenceEntry{
     .{ .row = .{ .label = "Confirm", .keyboard = "Enter / E", .pad = "X / Square" } },
     .{ .row = .{ .label = "Pause", .keyboard = "Esc / P", .pad = "Start" } },
     .{ .row = .{ .label = "Level select", .keyboard = "Enter / E while paused", .pad = "X / Square" } },
-    .{ .row = .{ .label = "Restart", .keyboard = "R", .pad = "X / Square" } },
+    .{ .row = .{ .label = "Restart", .keyboard = "R twice while paused", .pad = "RESTART button" } },
+    .{ .row = .{ .label = "Try again", .keyboard = "R after a game over", .pad = "X / Square" } },
     .{ .row = .{ .label = "Speed up credits", .keyboard = "hold Space / W / Up", .pad = "hold A / Cross" } },
     .{ .gap = 8 },
     .{ .note = "Hold the run key with a direction to sprint." },
@@ -763,4 +829,3 @@ pub fn isAnyGamepadButtonPressed() bool {
     }
     return false;
 }
-

@@ -23,6 +23,7 @@ const touch = @import("touch.zig");
 const serverroom = @import("serverroom.zig");
 const Story = @import("story.zig").Story;
 const Upgrade = @import("upgrades.zig").Upgrade;
+const highscores = @import("highscores.zig");
 
 // Web only: the custom shell's "Click to Start" button sets window.Module.pmStarted
 // (see web/shell.html). raylib only sees input that lands on the <canvas>, so a
@@ -44,6 +45,12 @@ fn webSmoothScaling(smooth: bool) void {
         "document.getElementById('canvas').style.imageRendering=''");
 }
 
+/// Web only: keeps the page's F key from toggling fullscreen while it is a letter.
+fn webTyping(typing: bool) void {
+    if (builtin.target.os.tag != .emscripten) return;
+    emscripten_run_script(if (typing) "window.Module.pmTyping=true" else "window.Module.pmTyping=false");
+}
+
 fn webStartPressed() bool {
     if (builtin.target.os.tag != .emscripten) return false;
     return emscripten_run_script_int("(window.Module&&window.Module.pmStarted)?1:0") != 0;
@@ -57,6 +64,8 @@ pub const GameState = enum {
     paused,
     game_over,
     victory,
+    enter_initials,
+    high_scores,
     credits,
     server_room,
 };
@@ -134,7 +143,10 @@ const CreditLine = struct {
     text: [:0]const u8,
     size: i32,
     color: rl.Color,
+    high_scores: bool = false, // the table of scores goes here instead of text
 };
+
+const CREDIT_SCORE_ROW: i32 = 34;
 
 const credit_title = rl.Color{ .r = 100, .g = 180, .b = 255, .a = 255 }; // Programmer blue
 const credit_body = rl.Color{ .r = 0, .g = 255, .b = 128, .a = 255 }; // Terminal green
@@ -193,6 +205,10 @@ const credit_lines = [_]CreditLine{
 
     .{ .text = "Trevor Lentz", .size = 24, .color = credit_body },
     .{ .text = "Just Move", .size = 20, .color = credit_track },
+    .{ .text = "", .size = 50, .color = credit_body },
+
+    .{ .text = "HIGH SCORES", .size = 36, .color = credit_title },
+    .{ .text = "", .size = highscores.MAX_SCORES * CREDIT_SCORE_ROW, .color = credit_body, .high_scores = true },
     .{ .text = "", .size = 50, .color = credit_body },
 
     .{ .text = "And finally...", .size = 28, .color = credit_body },
@@ -280,8 +296,15 @@ pub const Game = struct {
     /// Scroll offset (pixels) of the pause screen's controls list. Reset every
     /// time the game is paused so the list always opens at the top.
     pause_scroll: f32,
-    /// The pause menu's LEVEL SELECT button is highlighted: it comes after the end of the list.
-    pause_levels_selected: bool = false,
+    /// The pause menu's highlighted button, if any: they come after the end of the list.
+    pause_selected: ?PauseButton = null,
+    /// RESTART or EXIT, whichever is highlighted, was pressed once; again gives up the run.
+    pause_confirming: bool = false,
+    high_scores: highscores.HighScores = .{},
+    keypad: highscores.Keypad = .{}, // for the initials of high_scores.latest
+    after_run: AfterRun = .level_select, // where the initials screen leads
+
+    const AfterRun = enum { level_select, credits, opening };
 
     const Self = @This();
     const MAX_LEVELS: u8 = 6; // Total number of levels (Level 1 = index 0, ..., Level 6 = index 5)
@@ -348,6 +371,7 @@ pub const Game = struct {
             .audio_armed = builtin.target.os.tag != .emscripten,
             .shake_timer = 0,
             .pause_scroll = 0,
+            .high_scores = highscores.HighScores.load(),
         };
 
         // Only start the opening track now if audio is already armed (native).
@@ -650,7 +674,7 @@ pub const Game = struct {
 
         // DEBUG PREVIEW: press F12 to jump straight to the end-credits roll.
         // Temporary aid for previewing the credits without a full playthrough.
-        if (rl.isKeyPressed(.f12) and self.state != .credits) {
+        if (rl.isKeyPressed(.f12) and self.state != .credits and self.state != .enter_initials) {
             if (self.music) |*m| m.stop();
             if (self.victory_music) |*m| m.stop();
             if (self.opening_music) |*m| m.stop();
@@ -671,7 +695,7 @@ pub const Game = struct {
         }
 
         // Toasts keep expiring in the Server Room, but wait out a pause.
-        if (self.toast_timer > 0 and self.state != .paused) self.toast_timer -= dt;
+        if (self.toast_timer > 0 and self.state != .paused and self.state != .high_scores) self.toast_timer -= dt;
 
         self.tilemap.updateBackground(dt);
         const input = controls.poll();
@@ -716,6 +740,8 @@ pub const Game = struct {
             .paused => self.updatePaused(dt, input),
             .game_over => self.updateGameOver(input),
             .victory => self.updateVictory(input),
+            .enter_initials => self.updateInitials(input),
+            .high_scores => self.updateHighScores(input),
             .credits => self.updateCredits(dt, input),
             .server_room => self.updateServerRoom(dt, input),
         }
@@ -890,7 +916,7 @@ pub const Game = struct {
         if (input.pause_pressed) {
             self.state = .paused;
             self.pause_scroll = 0; // controls list always opens at the top
-            self.pause_levels_selected = false;
+            self.selectPauseButton(null);
             return;
         }
 
@@ -1124,11 +1150,34 @@ pub const Game = struct {
             return;
         }
 
-        if (input.menu.pointer) |p| self.pause_levels_selected = rl.checkCollisionPointRec(p, pause_levels_button);
-        const chosen = input.menu.confirm or input.menu.pointer_pressed;
-        // Submit opens it from anywhere in the list.
-        if (input.menu.submit or (chosen and self.pause_levels_selected)) {
-            self.enterLevelSelect();
+        if (input.menu.pointer) |p| {
+            self.selectPauseButton(for (std.enums.values(PauseButton)) |button| {
+                if (rl.checkCollisionPointRec(p, pauseButtonRect(button))) break button;
+            } else null);
+        }
+        if (self.pause_selected) |button| {
+            const last: i32 = @intCast(std.enums.values(PauseButton).len - 1);
+            self.selectPauseButton(@enumFromInt(std.math.clamp(@intFromEnum(button) + input.menu.step_x, 0, last)));
+        }
+
+        var pressed: ?PauseButton = null;
+        if (input.menu.confirm or input.menu.pointer_pressed) pressed = self.pause_selected;
+        // Submit opens the level selector from anywhere in the list. On a controller it is also
+        // the restart button, so it goes first.
+        if (input.menu.submit) {
+            pressed = self.pause_selected orelse .level_select;
+        } else if (input.restart_pressed) {
+            self.selectPauseButton(.restart);
+            pressed = .restart;
+        }
+        if (pressed) |button| {
+            switch (button) {
+                .level_select => self.enterLevelSelect(),
+                .high_scores => self.state = .high_scores,
+                .restart, .exit => if (!self.pause_confirming) {
+                    self.pause_confirming = true;
+                } else if (button == .restart) self.startRun(self.current_level) else self.endRun(.opening),
+            }
             return;
         }
 
@@ -1136,13 +1185,26 @@ pub const Game = struct {
         self.scrollPauseMenu(controls.menuScrollDelta(dt));
     }
 
-    /// Scrolling down to the end of the list goes on to the LEVEL SELECT button; scrolling up
-    /// leaves it again.
+    /// Highlight a button, or none. Moving off a button takes back its first press.
+    fn selectPauseButton(self: *Self, button: ?PauseButton) void {
+        if (button == null or button != self.pause_selected) self.pause_confirming = false;
+        self.pause_selected = button;
+    }
+
+    /// The table, opened from the pause menu. Anything that confirms or goes back closes it.
+    fn updateHighScores(self: *Self, input: controls.FrameInput) void {
+        const menu = input.menu;
+        if (menu.back or menu.confirm or menu.pointer_pressed or input.pause_pressed) self.state = .paused;
+    }
+
+    /// Scrolling down to the end of the list goes on to the buttons, LEVEL SELECT first;
+    /// scrolling up leaves them again.
     fn scrollPauseMenu(self: *Self, delta: f32) void {
         if (delta == 0) return;
         const last = pauseMaxScroll();
         self.pause_scroll = std.math.clamp(self.pause_scroll + delta, 0, last);
-        self.pause_levels_selected = delta > 0 and self.pause_scroll >= last;
+        const at_end = delta > 0 and self.pause_scroll >= last;
+        self.selectPauseButton(if (at_end) self.pause_selected orelse .level_select else null);
     }
 
     /// Forget everything earned this run. loadLevel carries these across level
@@ -1151,33 +1213,74 @@ pub const Game = struct {
         self.player.lives = config.INITIAL_LIVES;
         self.player.score = 0;
         self.player.upgrades = .{};
+        self.high_scores.latest = null;
+    }
+
+    /// The run is over. Go on to `next`, asking for initials first if its score makes the list.
+    fn endRun(self: *Self, next: AfterRun) void {
+        self.after_run = next;
+        if (self.high_scores.add(self.player.score) == null) return self.leaveRun();
+        self.keypad = .{};
+        self.state = .enter_initials;
+        webTyping(true);
+    }
+
+    fn leaveRun(self: *Self) void {
+        switch (self.after_run) {
+            .level_select => self.leaveGameOver(),
+            .credits => self.rollCredits(),
+            .opening => {
+                if (self.music) |*music| music.stop();
+                self.current_level = 0;
+                self.resetRun();
+                self.enterOpening();
+            },
+        }
+    }
+
+    fn updateInitials(self: *Self, input: controls.FrameInput) void {
+        const done = self.keypad.update(input.initials, input.menu.pointer, input.menu.pointer_pressed);
+        self.high_scores.entries[self.high_scores.latest.?].initials = self.keypad.initials;
+        if (!done) return;
+
+        self.high_scores.save();
+        webTyping(false);
+        self.leaveRun();
     }
 
     fn updateGameOver(self: *Self, input: controls.FrameInput) void {
         if (input.restart_pressed or touch.anyTapPressed()) {
-            // Stop game over music before restarting
-            if (self.game_over_music) |*game_over_music| {
-                game_over_music.stop();
-            }
-            // Offer the level PM fell on, or any other, as a fresh run.
-            self.enterLevelSelect();
-            if (self.opening_music) |*m| m.play();
+            self.endRun(.level_select);
         }
+    }
+
+    fn leaveGameOver(self: *Self) void {
+        // Stop game over music before restarting
+        if (self.game_over_music) |*game_over_music| {
+            game_over_music.stop();
+        }
+        // Offer the level PM fell on, or any other, as a fresh run.
+        self.enterLevelSelect();
+        if (self.opening_music) |*m| m.play();
+    }
+
+    fn rollCredits(self: *Self) void {
+        if (self.victory_music) |*victory_music| {
+            victory_music.stop();
+        }
+        if (self.credits_music) |*credits_music| {
+            credits_music.play();
+        }
+        self.credits_scroll = 0;
+        self.state = .credits;
     }
 
     fn updateVictory(self: *Self, input: controls.FrameInput) void {
         if (self.game_complete) {
             // Final victory — once the victory fanfare has played, any button
-            // rolls the end credits.
+            // rolls the end credits, by way of the high scores if this run made the list.
             if (controls.isAnyInputPressed() or touch.anyTapPressed()) {
-                if (self.victory_music) |*victory_music| {
-                    victory_music.stop();
-                }
-                if (self.credits_music) |*credits_music| {
-                    credits_music.play();
-                }
-                self.credits_scroll = 0;
-                self.state = .credits;
+                self.endRun(.credits);
             }
         } else {
             // Level complete — press Enter to advance to next level
@@ -1289,6 +1392,18 @@ pub const Game = struct {
                 rl.drawTexturePro(tex, src, dest, rl.Vector2{ .x = 0, .y = 0 }, 0, rl.Color.white);
             }
             renderPrompt("PRESS ENTER OR ANY CONTROLLER BUTTON TO START", config.GAME_HEIGHT - 60, 20);
+            return;
+        }
+
+        if (self.state == .enter_initials) {
+            self.renderInitials();
+            touch.render(self.state);
+            return;
+        }
+
+        if (self.state == .high_scores) {
+            self.renderHighScores();
+            touch.render(self.state);
             return;
         }
 
@@ -1459,8 +1574,20 @@ pub const Game = struct {
     };
 
     const back_button = rl.Rectangle{ .x = 84, .y = 548, .width = 120, .height = 38 };
-    /// On the pause menu, beside the touch RESUME button (touch.resume_rect).
-    const pause_levels_button = rl.Rectangle{ .x = config.GAME_WIDTH - 84 - 176, .y = config.GAME_HEIGHT - 58, .width = 176, .height = 38 };
+
+    /// The pause menu's buttons, from left to right.
+    const PauseButton = enum(i32) { level_select, high_scores, restart, exit };
+
+    /// Between the controls list and the touch RESUME button (touch.resume_rect).
+    fn pauseButtonRect(button: PauseButton) rl.Rectangle {
+        const x: f32, const width: f32 = switch (button) {
+            .level_select => .{ 84, 178 },
+            .high_scores => .{ 274, 158 },
+            .restart => .{ 444, 140 },
+            .exit => .{ 596, 120 },
+        };
+        return .{ .x = x, .y = PAUSE_VIEW_BOTTOM + 10, .width = width, .height = 38 };
+    }
 
     fn levelRow(level: usize) rl.Rectangle {
         return .{ .x = 84, .y = 88 + 69 * @as(f32, @floatFromInt(level)), .width = config.GAME_WIDTH - 168, .height = 62 };
@@ -1532,9 +1659,9 @@ pub const Game = struct {
     // legend, so everything the player needs to look up lives in the scrolling
     // list below. The rows themselves come from controls.reference_entries.
     const PAUSE_VIEW_TOP: i32 = 138;
-    /// Bottom of the scroll viewport. The strip below it stays clear for the
+    /// Bottom of the scroll viewport. Below it come the menu's buttons, then the
     /// touch RESUME button (touch.resume_rect).
-    const PAUSE_VIEW_BOTTOM: i32 = 526;
+    const PAUSE_VIEW_BOTTOM: i32 = 480;
     const PAUSE_MARGIN: i32 = 84; // left edge of the list / action column
     const PAUSE_COL_KEY: i32 = 236;
     const PAUSE_COL_PAD: i32 = 520;
@@ -1584,7 +1711,16 @@ pub const Game = struct {
         const resume_w = rl.measureText(resume_text, 20);
         rl.drawText(resume_text, @divTrunc(config.SCREEN_WIDTH - resume_w, 2), 72, 20, config.HUD_COLOR);
 
-        drawMenuButton(pause_levels_button, "LEVEL SELECT", self.pause_levels_selected);
+        for (std.enums.values(PauseButton)) |button| {
+            const selected = self.pause_selected == button;
+            const label: [:0]const u8 = if (selected and self.pause_confirming) "SURE?" else switch (button) {
+                .level_select => "LEVEL SELECT",
+                .high_scores => "HIGH SCORES",
+                .restart => "RESTART",
+                .exit => "EXIT",
+            };
+            drawMenuButton(pauseButtonRect(button), label, selected);
+        }
 
         rl.drawText("CONTROLS", PAUSE_MARGIN, 104, 24, config.HUD_COLOR);
         rl.drawLine(PAUSE_MARGIN, 132, config.SCREEN_WIDTH - PAUSE_MARGIN, 132, dim);
@@ -1658,7 +1794,7 @@ pub const Game = struct {
             const score_text = std.fmt.bufPrintZ(&score_buf, "Final Score: {d}", .{self.player.score}) catch "Final Score: ???";
             rl.drawText(score_text, config.SCREEN_WIDTH / 2 - 80, config.SCREEN_HEIGHT / 2 + 25, 24, config.HUD_COLOR);
 
-            const credits_text = "Press any button for the credits";
+            const credits_text = "Press any button to continue";
             const credits_text_width = rl.measureText(credits_text, 20);
             const credits_x: i32 = @divTrunc(config.SCREEN_WIDTH - credits_text_width, 2);
             rl.drawText(credits_text, credits_x, config.SCREEN_HEIGHT / 2 + 65, 20, config.HUD_COLOR);
@@ -1688,6 +1824,26 @@ pub const Game = struct {
         }
     }
 
+    fn renderInitials(self: *const Self) void {
+        rl.clearBackground(.{ .r = 9, .g = 14, .b = 18, .a = 255 });
+        const title = "NEW HIGH SCORE!";
+        rl.drawText(title, @divTrunc(config.GAME_WIDTH - rl.measureText(title, 40), 2), 20, 40, config.HUD_COLOR);
+
+        self.high_scores.render(76, 27, 24, self.keypad.len);
+
+        const hint = if (touch.isActive()) "Tap your initials" else if (self.has_gamepad) "Type or pick your initials" else "Type your initials, then press Enter";
+        rl.drawText(hint, @divTrunc(config.GAME_WIDTH - rl.measureText(hint, 20), 2), 354, 20, rl.Color.white);
+        self.keypad.render();
+    }
+
+    fn renderHighScores(self: *const Self) void {
+        rl.clearBackground(.{ .r = 9, .g = 14, .b = 18, .a = 255 });
+        const title = "HIGH SCORES";
+        rl.drawText(title, @divTrunc(config.GAME_WIDTH - rl.measureText(title, 40), 2), 40, 40, config.HUD_COLOR);
+        self.high_scores.render(120, 40, 30, null);
+        drawMenuButton(back_button, "BACK", true);
+    }
+
     fn renderCredits(self: *Self) void {
         // NOTE: do NOT clear the framebuffer here. main.zig already clears the
         // whole frame to BACKGROUND_COLOR and then draws the animated circuit
@@ -1708,6 +1864,10 @@ pub const Game = struct {
                 const text_width = rl.measureText(line.text, line.size);
                 const x = @divTrunc(config.SCREEN_WIDTH - text_width, 2);
                 rl.drawText(line.text, x, @intFromFloat(cursor_y), line.size, line.color);
+            }
+
+            if (line.high_scores and cursor_y > -line_h and cursor_y < @as(f32, @floatFromInt(config.SCREEN_HEIGHT))) {
+                self.high_scores.render(@intFromFloat(cursor_y), CREDIT_SCORE_ROW, 26, null);
             }
 
             cursor_y += line_h;
@@ -2337,12 +2497,54 @@ test "game over while carrying a disk and owning upgrades starts a clean run" {
     var restart = testInput(false);
     restart.restart_pressed = true;
     game.updateGameOver(restart);
+    try std.testing.expectEqual(GameState.enter_initials, game.state);
+    try testEnterInitials(&game);
     try std.testing.expectEqual(GameState.level_select, game.state);
     try std.testing.expectEqual(@as(u8, 2), game.selected_level); // where he fell
     game.selected_level = 0;
     game.updateLevelSelect(testMenu(.{ .confirm = true }));
     try std.testing.expectEqual(GameState.playing, game.state);
     try expectFreshRun(&game);
+}
+
+/// Type initials on the high score screen and confirm them.
+fn testEnterInitials(game: *Game) !void {
+    var input = testInput(false);
+    const row = game.high_scores.latest.?;
+    input.initials.typed = "ZIG".*;
+    game.updateInitials(input);
+    try std.testing.expectEqual(GameState.enter_initials, game.state);
+    input.initials = .{ .pick = true };
+    game.updateInitials(input);
+    try std.testing.expectEqualStrings("ZIG", &game.high_scores.entries[row].initials);
+}
+
+test "a run that makes the list asks for initials; one that doesn't goes straight on" {
+    var restart = testInput(false);
+    restart.restart_pressed = true;
+
+    // Nothing scored, nothing to enter.
+    var game = testGame();
+    game.state = .game_over;
+    game.updateGameOver(restart);
+    try std.testing.expectEqual(GameState.level_select, game.state);
+    try std.testing.expectEqual(0, game.high_scores.count);
+
+    // After the last level it leads to the credits, with the new row still highlighted there.
+    game = testGame();
+    game.state = .victory;
+    game.game_complete = true;
+    game.player.score = 5000;
+    game.endRun(.credits);
+    try std.testing.expectEqual(GameState.enter_initials, game.state);
+    try testEnterInitials(&game);
+    try std.testing.expectEqual(GameState.credits, game.state);
+    try std.testing.expectEqual(0, game.high_scores.latest.?);
+
+    // The table outlives the run, but the highlight doesn't.
+    game.startRun(0);
+    try std.testing.expectEqual(1, game.high_scores.count);
+    try std.testing.expectEqual(null, game.high_scores.latest);
 }
 
 test "losing the last life beats pressing submit on the same frame" {
@@ -2548,14 +2750,14 @@ test "the pause menu's LEVEL SELECT button is reached by scrolling down, or by p
 
     // Confirm does nothing until the button is highlighted.
     game.scrollPauseMenu(1);
-    try std.testing.expect(!game.pause_levels_selected);
+    try std.testing.expectEqual(null, game.pause_selected);
     game.updatePaused(0, testMenu(.{ .confirm = true }));
     try std.testing.expectEqual(GameState.paused, game.state);
 
     game.scrollPauseMenu(10000);
-    try std.testing.expect(game.pause_levels_selected);
+    try std.testing.expectEqual(.level_select, game.pause_selected.?);
     game.scrollPauseMenu(-1);
-    try std.testing.expect(!game.pause_levels_selected);
+    try std.testing.expectEqual(null, game.pause_selected);
     game.scrollPauseMenu(1);
     game.updatePaused(0, testMenu(.{ .confirm = true }));
     try std.testing.expectEqual(GameState.level_select, game.state);
@@ -2564,17 +2766,103 @@ test "the pause menu's LEVEL SELECT button is reached by scrolling down, or by p
     // Pausing again starts over at the top.
     game.updatePaused(0, pause);
     game.updatePlaying(0, pause);
-    try std.testing.expect(!game.pause_levels_selected);
+    try std.testing.expectEqual(null, game.pause_selected);
 
     // The mouse highlights it, and a click anywhere else doesn't open it.
-    const button = Game.pause_levels_button;
+    const button = Game.pauseButtonRect(.level_select);
     const over = rl.Vector2{ .x = button.x + 5, .y = button.y + 5 };
     game.updatePaused(0, testMenu(.{ .pointer = over }));
-    try std.testing.expect(game.pause_levels_selected);
+    try std.testing.expectEqual(.level_select, game.pause_selected.?);
     game.updatePaused(0, testMenu(.{ .pointer = .{ .x = 100, .y = 300 }, .pointer_pressed = true }));
     try std.testing.expectEqual(GameState.paused, game.state);
     game.updatePaused(0, testMenu(.{ .pointer = over, .pointer_pressed = true }));
     try std.testing.expectEqual(GameState.level_select, game.state);
+}
+
+test "the pause menu shows the high scores and comes back to the same paused game" {
+    var game = testGame();
+    game.startRun(1);
+    game.player.score = 300;
+    game.state = .paused;
+    game.scrollPauseMenu(10000);
+    game.updatePaused(0, testMenu(.{ .step_x = 1 }));
+    game.scrollPauseMenu(1); // Down still held keeps the highlight
+    game.updatePaused(0, testMenu(.{ .submit = true, .confirm = true }));
+    try std.testing.expectEqual(GameState.high_scores, game.state);
+    game.updateHighScores(testInput(false));
+    try std.testing.expectEqual(GameState.high_scores, game.state);
+    game.updateHighScores(testMenu(.{ .back = true }));
+    try std.testing.expectEqual(GameState.paused, game.state);
+    try std.testing.expectEqual(300, game.player.score);
+}
+
+test "restarting from the pause menu takes two presses and starts the level as a fresh run" {
+    var game = testGame();
+    game.startRun(2);
+    game.player.score = 300;
+    game.player.lives = 1;
+    game.state = .paused;
+    var restart = testInput(false);
+    restart.restart_pressed = true;
+
+    game.updatePaused(0, restart);
+    try std.testing.expectEqual(GameState.paused, game.state);
+    game.updatePaused(0, testMenu(.{ .step_x = -1 })); // second thoughts
+    game.updatePaused(0, restart);
+    try std.testing.expectEqual(GameState.paused, game.state);
+    game.updatePaused(0, restart);
+    try std.testing.expectEqual(GameState.playing, game.state);
+    try std.testing.expectEqual(2, game.current_level);
+    try std.testing.expectEqual(0, game.player.score);
+    try std.testing.expectEqual(config.INITIAL_LIVES, game.player.lives);
+
+    // By pointer too.
+    const button = Game.pauseButtonRect(.restart);
+    const click = testMenu(.{ .pointer = .{ .x = button.x + 5, .y = button.y + 5 }, .pointer_pressed = true });
+    game.player.score = 300;
+    game.state = .paused;
+    game.selectPauseButton(null); // as pausing does
+    game.updatePaused(0, click);
+    try std.testing.expectEqual(GameState.paused, game.state);
+    game.updatePaused(0, click);
+    try std.testing.expectEqual(GameState.playing, game.state);
+    try std.testing.expectEqual(0, game.player.score);
+
+    // X on a controller is both submit and restart: in the list it opens the level selector.
+    game.state = .paused;
+    game.selectPauseButton(null);
+    restart.menu = .{ .submit = true, .confirm = true };
+    game.updatePaused(0, restart);
+    try std.testing.expectEqual(GameState.level_select, game.state);
+}
+
+test "exiting from the pause menu takes two presses, keeps a high score, and ends at the title" {
+    var game = testGame();
+    const press = testMenu(.{ .confirm = true });
+    for ([_]i32{ 300, 0 }) |score| {
+        game.startRun(2);
+        game.player.score = score;
+        game.state = .paused;
+
+        // A first press of RESTART doesn't count toward EXIT.
+        game.selectPauseButton(.restart);
+        game.updatePaused(0, press);
+        game.updatePaused(0, testMenu(.{ .step_x = 1, .confirm = true }));
+        try std.testing.expectEqual(.exit, game.pause_selected.?);
+        try std.testing.expectEqual(GameState.paused, game.state);
+        game.updatePaused(0, press);
+
+        if (score > 0) {
+            try std.testing.expectEqual(GameState.enter_initials, game.state);
+            try testEnterInitials(&game);
+        }
+        try std.testing.expectEqual(GameState.opening, game.state);
+        try std.testing.expectEqual(0, game.player.score);
+        try std.testing.expectEqual(0, game.current_level);
+        try std.testing.expectEqual(1, game.high_scores.count);
+        try std.testing.expectEqual(300, game.high_scores.entries[0].score);
+        try std.testing.expectEqualStrings("ZIG", &game.high_scores.entries[0].initials);
+    }
 }
 
 test "the level selector's names match the level files" {

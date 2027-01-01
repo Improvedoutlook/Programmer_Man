@@ -218,6 +218,7 @@ test {
     _ = @import("game.zig");
     _ = @import("hack.zig");
     _ = @import("hazards.zig");
+    _ = @import("highscores.zig");
     _ = @import("player.zig");
     _ = @import("pm_sprite.zig");
     _ = @import("room_sprite.zig");

@@ -572,7 +572,9 @@
         window.addEventListener(
           "keydown",
           function (e) {
-            if (e.key === "f" || e.key === "F") {
+            // While the player enters high score initials, F is just a letter.
+            var typing = window.Module && window.Module.pmTyping;
+            if (!typing && (e.key === "f" || e.key === "F")) {
               toggleFullscreen();
               e.preventDefault();
               return;

@@ -50,6 +50,11 @@ pub fn snapToPixel(world: f32) f32 {
     return @round(world * CAMERA_ZOOM) / CAMERA_ZOOM;
 }
 
+// Looking up: how far the camera rises, in world pixels, and how fast.
+pub const LOOK_UP_DISTANCE: f32 = 110.0;
+pub const LOOK_UP_SPEED: f32 = 320.0; // pixels/second
+pub const LOOK_UP_FLOOR_MARGIN: f32 = 24.0; // always this much in view below PM's feet
+
 // Tile dimensions
 pub const TILE_SIZE: i32 = 16;
 pub const TILES_X: i32 = GAME_WIDTH / TILE_SIZE; // 50 tiles (one screen at 1.0 zoom)
@@ -59,6 +64,8 @@ pub const TILES_Y: i32 = GAME_HEIGHT / TILE_SIZE; // 37 tiles (one screen at 1.0
 // it, at his own proportions (see pm_sprite.zig).
 pub const PLAYER_WIDTH: f32 = 24; // Was 14
 pub const PLAYER_HEIGHT: f32 = 36; // Was 16
+pub const PLAYER_CROUCH_HEIGHT: f32 = 28; // fits a gap of two tiles, which standing doesn't
+pub const PLAYER_CROUCH_SPEED: f32 = 90.0; // pixels/second
 pub const PLAYER_WALK_SPEED: f32 = 200.0; // pixels/second — default pace
 pub const PLAYER_GRAVITY: f32 = 1200.0; // pixels/second²
 pub const PLAYER_JUMP_IMPULSE: f32 = 450.0; // pixels/second
@@ -66,6 +73,9 @@ pub const PLAYER_MAX_FALL_SPEED: f32 = 900.0; // pixels/second
 pub const PLAYER_AIR_CONTROL: f32 = 0.6; // top speed in the air, as a fraction of ground speed
 pub const PLAYER_BOUNCE_FACTOR: f32 = 0.6; // 60% of jump impulse on stomp
 pub const GAMEPAD_AXIS_DEADZONE: f32 = 0.25;
+// How far up or down the stick counts as looking up or crouching. High, so that pushing it
+// sideways a little off level doesn't.
+pub const GAMEPAD_STICK_VERTICAL: f32 = 0.6;
 pub const MAX_GAMEPADS: i32 = 4;
 
 // Run modifier — hold the run button (Shift / X / Square) with a direction.
@@ -106,6 +116,7 @@ pub const AIR_JUMP_BURST_TIME: f32 = 0.3; // seconds the puff of pixels under hi
 // slow down with him. World pixels per frame, 8 frames per cycle.
 pub const PLAYER_WALK_FRAME_DISTANCE: f32 = 10.0;
 pub const PLAYER_RUN_FRAME_DISTANCE: f32 = 14.0;
+pub const PLAYER_CROUCH_FRAME_DISTANCE: f32 = 6.0;
 pub const PLAYER_IDLE_TICK: f32 = 0.15; // seconds per step of the breathing animation
 
 // Enemy (Bug) parameters
@@ -210,7 +221,7 @@ pub fn upgradeColor(upgrade: Upgrade) rl.Color {
         .extra_hp => .{ .r = 255, .g = 95, .b = 130, .a = 255 }, // Pink-red
         .hack => .{ .r = 195, .g = 120, .b = 255, .a = 255 }, // Violet
         .double_jump => .{ .r = 80, .g = 210, .b = 255, .a = 255 }, // Cyan
-        .force_push => .{ .r = 95, .g = 140, .b = 255, .a = 255 }, // Blue
+        .force_stomp => .{ .r = 95, .g = 140, .b = 255, .a = 255 }, // Blue
         .cooldown => .{ .r = 175, .g = 235, .b = 245, .a = 255 }, // Frost
     };
 }
@@ -231,7 +242,7 @@ pub const HACK_LAUNCH_SPEED: f32 = 900.0; // pixels/second, straight up
 pub const HACK_LAUNCH_DRIFT: f32 = 160.0; // sideways pixels/second for a bug at the platform's edge
 pub const HACK_LAUNCH_TIME: f32 = 1.2; // seconds a launched bug flies before it is gone
 
-// Force Push upgrade. The slam is fast enough to make every stomp a power stomp, but no
+// Force Stomp upgrade. The slam is fast enough to make every stomp a power stomp, but no
 // faster than this, or PM could pass right through a moving platform between two frames.
 pub const SLAM_SPEED: f32 = 750.0; // pixels/second, straight down
 pub const SHOCKWAVE_RANGE: f32 = 80.0; // pixels either side of where PM lands

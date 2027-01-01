@@ -454,13 +454,13 @@ pub const ServerRoom = struct {
     }
 
     /// What the new upgrade does, shown while PM is at the kiosk that installed it.
-    /// Hack and Force Push have controls of their own, so their cards name them.
+    /// Hack and Force Stomp have controls of their own, so their cards name them.
     fn renderResultCard(self: *const Self, has_gamepad: bool) void {
         const disk = self.disk orelse return;
         if (self.install_state != .done or !self.inKioskZone()) return;
 
         const w: i32 = 420;
-        const has_control = disk == .hack or disk == .force_push;
+        const has_control = disk == .hack or disk == .force_stomp;
         const h: i32 = if (has_control) 112 else 84;
         const cx: i32 = config.SCREEN_WIDTH / 2;
         const x = cx - w / 2;
@@ -479,7 +479,7 @@ pub const ServerRoom = struct {
             else
                 std.fmt.bufPrintZ(&buf, "Press {s} to hack", .{controls.getActionPrompt(.hack, has_gamepad)}) catch "";
             drawCenteredText(control, cx, y + 80, 20, config.HUD_COLOR);
-        } else if (disk == .force_push) {
+        } else if (disk == .force_stomp) {
             var buf: [96]u8 = undefined;
             const control = if (touch.isActive())
                 "Swipe down in mid-air"

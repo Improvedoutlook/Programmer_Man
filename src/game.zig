@@ -103,6 +103,15 @@ pub const Camera = struct {
         self.rl_camera.target = .{ .x = config.snapToPixel(tx), .y = config.snapToPixel(ty) };
     }
 
+    /// Raise the view by up to `distance` after follow(), keeping the top of the level at the
+    /// top of the screen and PM's feet on it.
+    pub fn lookUp(self: *Camera, distance: f32, feet_y: f32) void {
+        const half_h = config.VIEW_HEIGHT / 2.0;
+        const y = self.rl_camera.target.y;
+        const highest = @max(half_h, feet_y + config.LOOK_UP_FLOOR_MARGIN - half_h);
+        self.rl_camera.target.y = config.snapToPixel(@min(y, @max(y - distance, highest)));
+    }
+
     /// Return the top-left corner of the visible area in world coordinates.
     pub fn getWorldOffset(self: *const Camera) struct { x: f32, y: f32 } {
         return .{
@@ -218,6 +227,7 @@ pub const Game = struct {
     moving_platforms: MovingPlatformManager,
     hacks: HackManager,
     camera: Camera,
+    look_up: f32 = 0, // how far the camera has risen because PM is looking up
     state: GameState,
     current_level: u8,
     music: ?audio.ChiptunePlayer,
@@ -253,6 +263,7 @@ pub const Game = struct {
     opening_timer: f32,
     /// The level selector's highlighted level, and whether Back returns to a paused game.
     selected_level: u8 = 0,
+    back_selected: bool = false, // Back is highlighted instead, one step below the last level
     selecting_from_pause: bool = false,
     story: Story,
     game_complete: bool,
@@ -269,6 +280,8 @@ pub const Game = struct {
     /// Scroll offset (pixels) of the pause screen's controls list. Reset every
     /// time the game is paused so the list always opens at the top.
     pause_scroll: f32,
+    /// The pause menu's LEVEL SELECT button is highlighted: it comes after the end of the list.
+    pause_levels_selected: bool = false,
 
     const Self = @This();
     const MAX_LEVELS: u8 = 6; // Total number of levels (Level 1 = index 0, ..., Level 6 = index 5)
@@ -518,6 +531,7 @@ pub const Game = struct {
         if (level == 4) self.showToast("Heisenbugs vanish when you look at them. Turn your back!", .{});
         if (self.overheating()) self.showToast("It's running hot! Find COOLDOWN.EXE to save your battery", .{});
 
+        self.look_up = 0;
         // Snap the camera onto the new spawn point. Without this, the camera
         // keeps the previous level's position, and the very first frame after a
         // level transition renders with a stale/out-of-bounds camera (the
@@ -794,28 +808,35 @@ pub const Game = struct {
     fn enterLevelSelect(self: *Self) void {
         self.selecting_from_pause = self.state == .paused;
         self.selected_level = self.current_level;
+        self.back_selected = false;
         self.state = .level_select;
     }
 
     fn updateLevelSelect(self: *Self, input: controls.FrameInput) void {
         const menu = input.menu;
         var chosen = menu.confirm;
-        var back = menu.back;
 
         const last: i32 = Self.MAX_LEVELS - 1;
-        self.selected_level = @intCast(std.math.clamp(@as(i32, self.selected_level) + menu.step, 0, last));
+        const at: i32 = if (self.back_selected) last + 1 else self.selected_level;
+        const next = std.math.clamp(at + menu.step, 0, last + 1);
+        self.back_selected = next > last;
+        self.selected_level = @intCast(@min(next, last));
 
         if (menu.pointer) |p| {
             for (0..Self.MAX_LEVELS) |level| {
                 if (rl.checkCollisionPointRec(p, levelRow(level))) {
                     self.selected_level = @intCast(level);
+                    self.back_selected = false;
                     if (menu.pointer_pressed) chosen = true;
                 }
             }
-            if (menu.pointer_pressed and rl.checkCollisionPointRec(p, back_button)) back = true;
+            if (rl.checkCollisionPointRec(p, back_button)) {
+                self.back_selected = true;
+                if (menu.pointer_pressed) chosen = true;
+            }
         }
 
-        if (back) {
+        if (menu.back or (chosen and self.back_selected)) {
             if (self.selecting_from_pause) {
                 self.state = .paused; // the level is still there, untouched
             } else {
@@ -869,6 +890,7 @@ pub const Game = struct {
         if (input.pause_pressed) {
             self.state = .paused;
             self.pause_scroll = 0; // controls list always opens at the top
+            self.pause_levels_selected = false;
             return;
         }
 
@@ -902,6 +924,11 @@ pub const Game = struct {
             self.tilemap.getLevelPixelWidth(),
             self.tilemap.getLevelPixelHeight(),
         );
+
+        const look_target: f32 = if (self.player.looking_up) config.LOOK_UP_DISTANCE else 0;
+        const look_step = config.LOOK_UP_SPEED * dt;
+        self.look_up += std.math.clamp(look_target - self.look_up, -look_step, look_step);
+        self.camera.lookUp(self.look_up, self.player.y);
 
         // Before the collisions, so a bug launched this frame can't hurt PM.
         self.updateHack(dt, input.hack_pressed);
@@ -1097,18 +1124,25 @@ pub const Game = struct {
             return;
         }
 
-        const on_button = if (input.menu.pointer) |p| rl.checkCollisionPointRec(p, pause_levels_button) else false;
-        if (input.menu.submit or (input.menu.pointer_pressed and on_button)) {
+        if (input.menu.pointer) |p| self.pause_levels_selected = rl.checkCollisionPointRec(p, pause_levels_button);
+        const chosen = input.menu.confirm or input.menu.pointer_pressed;
+        // Submit opens it from anywhere in the list.
+        if (input.menu.submit or (chosen and self.pause_levels_selected)) {
             self.enterLevelSelect();
             return;
         }
 
         // Scroll the controls list (keys, wheel, stick, or a finger drag).
-        self.pause_scroll = std.math.clamp(
-            self.pause_scroll + controls.menuScrollDelta(dt),
-            0,
-            pauseMaxScroll(),
-        );
+        self.scrollPauseMenu(controls.menuScrollDelta(dt));
+    }
+
+    /// Scrolling down to the end of the list goes on to the LEVEL SELECT button; scrolling up
+    /// leaves it again.
+    fn scrollPauseMenu(self: *Self, delta: f32) void {
+        if (delta == 0) return;
+        const last = pauseMaxScroll();
+        self.pause_scroll = std.math.clamp(self.pause_scroll + delta, 0, last);
+        self.pause_levels_selected = delta > 0 and self.pause_scroll >= last;
     }
 
     /// Forget everything earned this run. loadLevel carries these across level
@@ -1397,13 +1431,14 @@ pub const Game = struct {
     /// Flecks of frost falling off PM while Cooldown protects him.
     fn renderFrost(self: *const Self) void {
         const color = config.upgradeColor(.cooldown);
+        const top = self.player.bodyHeight() + 10.0; // he is drawn taller than his box
         for (0..6) |i| {
             const n: f32 = @floatFromInt(i);
             const fall = @mod(self.tilemap.background_time * 0.7 + n * 0.37, 1.0);
             const side = @sin(n * 2.4 + self.tilemap.background_time) * 17.0;
             rl.drawRectangleRec(.{
                 .x = self.player.x + side - 1,
-                .y = self.player.y - 46.0 + 46.0 * fall,
+                .y = self.player.y - top + top * fall,
                 .width = 2,
                 .height = 2,
             }, .{ .r = color.r, .g = color.g, .b = color.b, .a = @intFromFloat(230.0 * (1.0 - fall)) });
@@ -1431,11 +1466,13 @@ pub const Game = struct {
         return .{ .x = 84, .y = 88 + 69 * @as(f32, @floatFromInt(level)), .width = config.GAME_WIDTH - 168, .height = 62 };
     }
 
-    fn drawMenuButton(rect: rl.Rectangle, label: [:0]const u8) void {
-        rl.drawRectangleRec(rect, .{ .r = 16, .g = 34, .b = 32, .a = 255 });
+    /// A highlighted button is filled in, with dark text.
+    fn drawMenuButton(rect: rl.Rectangle, label: [:0]const u8, highlighted: bool) void {
+        const dark = rl.Color{ .r = 16, .g = 34, .b = 32, .a = 255 };
+        rl.drawRectangleRec(rect, if (highlighted) config.HUD_COLOR else dark);
         rl.drawRectangleLinesEx(rect, 2, config.HUD_COLOR);
         const width: f32 = @floatFromInt(rl.measureText(label, 20));
-        rl.drawText(label, @intFromFloat(rect.x + (rect.width - width) / 2), @intFromFloat(rect.y + 9), 20, config.HUD_COLOR);
+        rl.drawText(label, @intFromFloat(rect.x + (rect.width - width) / 2), @intFromFloat(rect.y + 9), 20, if (highlighted) dark else config.HUD_COLOR);
     }
 
     fn renderLevelSelect(self: *const Self) void {
@@ -1449,7 +1486,7 @@ pub const Game = struct {
             const row = levelRow(level);
             const x: i32 = @intFromFloat(row.x);
             const y: i32 = @intFromFloat(row.y);
-            const selected = level == self.selected_level;
+            const selected = level == self.selected_level and !self.back_selected;
 
             rl.drawRectangleRec(row, if (selected) card.dark else .{ .r = 18, .g = 25, .b = 31, .a = 255 });
             rl.drawRectangle(x, y, 72, 62, card.dark);
@@ -1467,6 +1504,13 @@ pub const Game = struct {
             }
         }
 
+        drawMenuButton(back_button, "BACK", self.back_selected);
+        if (self.selecting_from_pause) {
+            const warning = "Picking a level starts a new run";
+            rl.drawText(warning, config.GAME_WIDTH - 84 - rl.measureText(warning, 16), 559, 16, .{ .r = 255, .g = 205, .b = 60, .a = 255 });
+        }
+        if (self.back_selected) return;
+
         // What the highlighted level starts with.
         var buf: [160]u8 = undefined;
         var line = std.io.fixedBufferStream(buf[0 .. buf.len - 1]);
@@ -1480,12 +1524,6 @@ pub const Game = struct {
         var size: i32 = 16;
         while (size > 10 and rl.measureText(text, size) > config.GAME_WIDTH - 168) size -= 1;
         rl.drawText(text, 84, 514, size, dim);
-
-        drawMenuButton(back_button, "BACK");
-        if (self.selecting_from_pause) {
-            const warning = "Picking a level starts a new run";
-            rl.drawText(warning, config.GAME_WIDTH - 84 - rl.measureText(warning, 16), 559, 16, .{ .r = 255, .g = 205, .b = 60, .a = 255 });
-        }
     }
 
     // --- Pause screen layout (all in the 800x600 framebuffer) ---------------
@@ -1546,7 +1584,7 @@ pub const Game = struct {
         const resume_w = rl.measureText(resume_text, 20);
         rl.drawText(resume_text, @divTrunc(config.SCREEN_WIDTH - resume_w, 2), 72, 20, config.HUD_COLOR);
 
-        drawMenuButton(pause_levels_button, "LEVEL SELECT");
+        drawMenuButton(pause_levels_button, "LEVEL SELECT", self.pause_levels_selected);
 
         rl.drawText("CONTROLS", PAUSE_MARGIN, 104, 24, config.HUD_COLOR);
         rl.drawLine(PAUSE_MARGIN, 132, config.SCREEN_WIDTH - PAUSE_MARGIN, 132, dim);
@@ -2471,6 +2509,17 @@ test "the level selector stops at both ends, and Back goes where it came from" {
     try std.testing.expectEqual(@as(u8, 0), game.selected_level);
     for (0..Game.MAX_LEVELS + 2) |_| game.updateLevelSelect(testMenu(.{ .step = 1 }));
     try std.testing.expectEqual(Game.MAX_LEVELS - 1, game.selected_level);
+
+    // Back is one step past the last level, and choosing it leaves. So does the back button.
+    try std.testing.expect(game.back_selected);
+    game.updateLevelSelect(testMenu(.{ .step = -1 }));
+    try std.testing.expect(!game.back_selected);
+    try std.testing.expectEqual(Game.MAX_LEVELS - 1, game.selected_level);
+    game.updateLevelSelect(testMenu(.{ .step = 1 }));
+    game.updateLevelSelect(testMenu(.{ .confirm = true }));
+    try std.testing.expectEqual(GameState.opening, game.state);
+    game.enterLevelSelect();
+    try std.testing.expect(!game.back_selected);
     game.updateLevelSelect(testMenu(.{ .back = true }));
     try std.testing.expectEqual(GameState.opening, game.state);
 
@@ -2487,6 +2536,45 @@ test "the level selector stops at both ends, and Back goes where it came from" {
     try std.testing.expectEqual(GameState.paused, game.state);
     try std.testing.expectEqual(@as(u8, 2), game.current_level);
     try std.testing.expectEqual(@as(i32, 700), game.player.score);
+}
+
+test "the pause menu's LEVEL SELECT button is reached by scrolling down, or by pointer" {
+    var game = testGame();
+    game.startRun(2);
+    var pause = testInput(false);
+    pause.pause_pressed = true;
+    game.updatePlaying(0, pause);
+    try std.testing.expectEqual(GameState.paused, game.state);
+
+    // Confirm does nothing until the button is highlighted.
+    game.scrollPauseMenu(1);
+    try std.testing.expect(!game.pause_levels_selected);
+    game.updatePaused(0, testMenu(.{ .confirm = true }));
+    try std.testing.expectEqual(GameState.paused, game.state);
+
+    game.scrollPauseMenu(10000);
+    try std.testing.expect(game.pause_levels_selected);
+    game.scrollPauseMenu(-1);
+    try std.testing.expect(!game.pause_levels_selected);
+    game.scrollPauseMenu(1);
+    game.updatePaused(0, testMenu(.{ .confirm = true }));
+    try std.testing.expectEqual(GameState.level_select, game.state);
+    game.updateLevelSelect(testMenu(.{ .back = true }));
+
+    // Pausing again starts over at the top.
+    game.updatePaused(0, pause);
+    game.updatePlaying(0, pause);
+    try std.testing.expect(!game.pause_levels_selected);
+
+    // The mouse highlights it, and a click anywhere else doesn't open it.
+    const button = Game.pause_levels_button;
+    const over = rl.Vector2{ .x = button.x + 5, .y = button.y + 5 };
+    game.updatePaused(0, testMenu(.{ .pointer = over }));
+    try std.testing.expect(game.pause_levels_selected);
+    game.updatePaused(0, testMenu(.{ .pointer = .{ .x = 100, .y = 300 }, .pointer_pressed = true }));
+    try std.testing.expectEqual(GameState.paused, game.state);
+    game.updatePaused(0, testMenu(.{ .pointer = over, .pointer_pressed = true }));
+    try std.testing.expectEqual(GameState.level_select, game.state);
 }
 
 test "the level selector's names match the level files" {
@@ -2507,7 +2595,7 @@ test "a run started at any level is fresh, with every earlier upgrade" {
             game.game_complete = true;
             game.player.lives = 0;
             game.player.score = 500;
-            game.player.upgrades.add(.force_push);
+            game.player.upgrades.add(.force_stomp);
             game.startRun(@intCast(level));
             try std.testing.expectEqual(GameState.playing, game.state);
             try std.testing.expectEqual(level, game.current_level);
@@ -2998,7 +3086,7 @@ test "Level 5 has a use for every movement upgrade" {
 test "slamming next to a phased heisenbug in the level scores it" {
     var game = testGame();
     game.loadLevel(4);
-    game.player.upgrades.add(.force_push);
+    game.player.upgrades.add(.force_stomp);
     const bug = game.bugs.bugs[0];
     game.bugs.reset();
     game.bugs.bugs[0] = bug;
@@ -3016,4 +3104,50 @@ test "slamming next to a phased heisenbug in the level scores it" {
     try std.testing.expectEqual(config.POINTS_PER_HEISENBUG, game.player.score);
     try std.testing.expect(game.all_bugs_defeated);
     try std.testing.expectEqual(config.BASE_HEALTH, game.player.health);
+}
+
+test "looking up raises the camera and lets it back down, never losing PM" {
+    const dt: f32 = 1.0 / 60.0;
+    var game = testGame();
+    game.loadLevel(3);
+    game.bugs.reset();
+    game.player.invincible_timer = 100;
+    game.player.x = 32 * config.TILE_SIZE;
+    game.player.y = 74 * config.TILE_SIZE;
+    for (0..5) |_| game.updatePlaying(dt, testInput(false));
+    const before = game.camera.getWorldOffset().y;
+
+    var look = testInput(false);
+    look.look_up_down = true;
+    for (0..60) |_| game.updatePlaying(dt, look);
+    try std.testing.expectApproxEqAbs(before - config.LOOK_UP_DISTANCE, game.camera.getWorldOffset().y, 1);
+    for (0..60) |_| game.updatePlaying(dt, testInput(false));
+    try std.testing.expectEqual(before, game.camera.getWorldOffset().y);
+
+    // On the floor of every level his feet stay on screen.
+    for (0..Game.MAX_LEVELS) |level| {
+        game.loadLevel(@intCast(level));
+        game.bugs.reset();
+        for (0..60) |_| game.updatePlaying(dt, look);
+        const top = game.camera.getWorldOffset().y;
+        try std.testing.expect(top >= 0);
+        try std.testing.expect(game.player.y < top + config.VIEW_HEIGHT);
+    }
+}
+
+test "PM can crouch through the gap under Level 1's Server Room ledge" {
+    const dt: f32 = 1.0 / 60.0;
+    for ([_]bool{ false, true }) |crouch| {
+        var game = testGame();
+        game.loadLevel(0);
+        game.bugs.reset();
+        game.sparks.spawn_point_count = 0;
+        game.player.x = 50 * config.TILE_SIZE;
+        game.player.y = 35 * config.TILE_SIZE;
+        var input = testInput(false);
+        input.move_x = 1;
+        input.crouch_down = crouch;
+        for (0..40) |_| game.updatePlaying(dt, input);
+        try std.testing.expectEqual(crouch, game.player.x > 52 * config.TILE_SIZE);
+    }
 }

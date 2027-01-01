@@ -84,9 +84,13 @@ pub const Player = struct {
     air_jump_ready: bool, // Double Jump: the mid-air jump hasn't been used since landing
     air_jump_burst: rl.Vector2, // where the last mid-air jump happened
     air_jump_burst_timer: f32,
-    slamming: bool, // Force Push: diving straight down until he lands on something
+    slamming: bool, // Force Stomp: diving straight down until he lands on something
     shockwave: rl.Vector2, // where the last slam landed
     shockwave_timer: f32,
+    crouch_held: bool,
+    crouching: bool, // also while there is no room to stand up, whatever is held
+    look_up_held: bool,
+    looking_up: bool,
     skidding: bool, // in the middle of a hard turn
     skid_dust: rl.Vector2, // where the last hard turn began
     skid_dust_dir: f32, // the way he was sliding: -1 or 1
@@ -134,6 +138,10 @@ pub const Player = struct {
             .slamming = false,
             .shockwave = .{ .x = 0, .y = 0 },
             .shockwave_timer = 0,
+            .crouch_held = false,
+            .crouching = false,
+            .look_up_held = false,
+            .looking_up = false,
             .skidding = false,
             .skid_dust = .{ .x = 0, .y = 0 },
             .skid_dust_dir = 1,
@@ -165,6 +173,8 @@ pub const Player = struct {
         self.jump_impulse = config.PLAYER_JUMP_IMPULSE;
         self.air_jump_ready = true;
         self.slamming = false;
+        self.crouching = false;
+        self.looking_up = false;
         self.health = self.maxHealth();
         self.heat = 0;
         self.invincible_timer = 2.0; // Brief invincibility after respawn
@@ -191,6 +201,8 @@ pub const Player = struct {
         self.running = wants_run or (self.running and still_fast);
         self.run_held = wants_run;
         self.move_input = move_input;
+        self.crouch_held = input.crouch_down;
+        self.look_up_held = input.look_up_down;
 
         // Jump input - set buffer timer when jump is pressed
         if (input.jump_pressed) {
@@ -198,7 +210,7 @@ pub const Player = struct {
         }
         self.jump_held = input.jump_down;
 
-        if (input.slam_pressed and !self.on_ground and self.upgrades.has(.force_push)) {
+        if (input.slam_pressed and !self.on_ground and self.upgrades.has(.force_stomp)) {
             self.slamming = true;
             self.coyote_timer = 0;
         }
@@ -218,10 +230,33 @@ pub const Player = struct {
         self.shockwave_timer = config.SHOCKWAVE_TIME;
     }
 
+    /// How tall the box that collides is right now.
+    pub fn bodyHeight(self: *const Self) f32 {
+        return if (self.crouching) config.PLAYER_CROUCH_HEIGHT else config.PLAYER_HEIGHT;
+    }
+
+    /// Whether nothing is in the way of PM's head if he stands up straight.
+    fn hasHeadroom(self: *const Self, tilemap: *const Tilemap) bool {
+        const extra = config.PLAYER_HEIGHT - config.PLAYER_CROUCH_HEIGHT;
+        return !tilemap.checkCollision(self.x - config.PLAYER_WIDTH / 2, self.y - config.PLAYER_HEIGHT, config.PLAYER_WIDTH, extra);
+    }
+
+    /// Crouch on the ground while it is held, and stay down for as long as the ceiling is low.
+    fn updateCrouch(self: *Self, tilemap: *const Tilemap) void {
+        const wants = self.crouch_held and self.on_ground;
+        self.crouching = wants or (self.crouching and !self.hasHeadroom(tilemap));
+        if (self.crouching) {
+            self.running = false;
+            self.run_held = false;
+        }
+    }
+
     /// Ease vx toward the speed the held direction asks for.
     fn applyMomentum(self: *Self, dt: f32) void {
         if (self.on_ground) {
-            const speed = if (self.run_held) config.PLAYER_RUN_SPEED else config.PLAYER_WALK_SPEED;
+            const speed = if (self.crouching)
+                config.PLAYER_CROUCH_SPEED
+            else if (self.run_held) config.PLAYER_RUN_SPEED else config.PLAYER_WALK_SPEED;
             self.vx = config.GROUND_MOMENTUM.apply(self.vx, self.move_input * speed, dt);
         } else {
             const speed = if (self.running) config.PLAYER_RUN_SPEED else config.PLAYER_WALK_SPEED;
@@ -248,6 +283,7 @@ pub const Player = struct {
     /// Movement and collision with the level's tiles. Call updatePose afterwards, once
     /// moving platforms have had their say in whether PM is on the ground.
     pub fn update(self: *Self, dt: f32, tilemap: *const Tilemap) void {
+        self.updateCrouch(tilemap);
         self.updateSkid(dt); // before the turn starts braking him
         self.applyMomentum(dt);
 
@@ -270,8 +306,11 @@ pub const Player = struct {
         }
 
         // Handle jump with coyote time and input buffering
+        // Jumping stands him up first, so under a low ceiling he can't.
+        const wants_jump = self.jump_buffer_timer > 0 and (!self.crouching or self.hasHeadroom(tilemap));
+        if (wants_jump) self.crouching = false;
         const can_jump = self.on_ground or self.coyote_timer > 0;
-        if (self.jump_buffer_timer > 0 and can_jump) {
+        if (wants_jump and can_jump) {
             // Leaving the ground at a run carries a little extra lift, and the
             // High Jump upgrade multiplies on top of it.
             self.jump_impulse = config.PLAYER_JUMP_IMPULSE *
@@ -282,7 +321,7 @@ pub const Player = struct {
             self.state = .jumping;
             self.jump_buffer_timer = 0; // Consume the buffered jump
             self.coyote_timer = 0; // Consume coyote time
-        } else if (self.jump_buffer_timer > 0 and self.upgrades.has(.double_jump) and self.air_jump_ready and !self.slamming) {
+        } else if (wants_jump and self.upgrades.has(.double_jump) and self.air_jump_ready and !self.slamming) {
             self.jump_impulse = config.PLAYER_JUMP_IMPULSE * config.AIR_JUMP_MULTIPLIER;
             self.vy = -self.jump_impulse;
             self.air_jump_ready = false;
@@ -363,7 +402,7 @@ pub const Player = struct {
     fn stepCollide(self: *Self, dt: f32, half_width: f32, tilemap: *const Tilemap) void {
         // Horizontal movement
         const new_x = self.x + self.vx * dt;
-        if (!tilemap.checkCollision(new_x - half_width, self.y - config.PLAYER_HEIGHT, config.PLAYER_WIDTH, config.PLAYER_HEIGHT)) {
+        if (!tilemap.checkCollision(new_x - half_width, self.y - self.bodyHeight(), config.PLAYER_WIDTH, self.bodyHeight())) {
             self.x = new_x;
         } else {
             // Slide against wall
@@ -378,7 +417,7 @@ pub const Player = struct {
 
         // Check vertical collision - check slightly below player to detect ground properly
         const ground_check_y = new_y + 1; // Check 1 pixel below feet
-        if (!tilemap.checkCollision(self.x - half_width, ground_check_y - config.PLAYER_HEIGHT, config.PLAYER_WIDTH, config.PLAYER_HEIGHT)) {
+        if (!tilemap.checkCollision(self.x - half_width, ground_check_y - self.bodyHeight(), config.PLAYER_WIDTH, self.bodyHeight())) {
             self.y = new_y;
             self.on_ground = false;
 
@@ -409,6 +448,7 @@ pub const Player = struct {
     /// PM would look like he is falling while he rides one.
     pub fn updatePose(self: *Self, dt: f32) void {
         self.updateState();
+        self.looking_up = self.look_up_held and self.state == .idle and !self.crouching and self.move_input == 0;
         self.updateAnimation(dt);
     }
 
@@ -433,7 +473,7 @@ pub const Player = struct {
     fn updateAnimation(self: *Self, dt: f32) void {
         // anim_timer is the fraction of the current frame that has gone by.
         const count: u8, const advance: f32 = switch (self.state) {
-            .walking => .{ pm_sprite.CYCLE_FRAMES, @abs(self.vx) * dt / config.PLAYER_WALK_FRAME_DISTANCE },
+            .walking => .{ pm_sprite.CYCLE_FRAMES, @abs(self.vx) * dt / @as(f32, if (self.crouching) config.PLAYER_CROUCH_FRAME_DISTANCE else config.PLAYER_WALK_FRAME_DISTANCE) },
             .running => .{ pm_sprite.CYCLE_FRAMES, @abs(self.vx) * dt / config.PLAYER_RUN_FRAME_DISTANCE },
             .idle => .{ pm_sprite.IDLE_TICKS, dt / config.PLAYER_IDLE_TICK },
             else => return, // one still pose; the stride picks up where it left off on landing
@@ -451,8 +491,13 @@ pub const Player = struct {
     }
 
     fn spritePose(self: *const Self) pm_sprite.Pose {
+        if (self.crouching) return switch (self.state) {
+            .idle => .{ .crouch = self.anim_frame },
+            .walking, .running => .{ .crouch_walk = self.anim_frame },
+            else => .{ .crouch = 0 },
+        };
         return switch (self.state) {
-            .idle => .{ .idle = self.anim_frame },
+            .idle => if (self.looking_up) .{ .look_up = self.anim_frame } else .{ .idle = self.anim_frame },
             .dead => .{ .idle = 0 },
             .walking, .running => if (self.skidding)
                 .skid
@@ -564,9 +609,9 @@ pub const Player = struct {
     pub fn getRect(self: *const Self) rl.Rectangle {
         return rl.Rectangle{
             .x = self.x - config.PLAYER_WIDTH / 2,
-            .y = self.y - config.PLAYER_HEIGHT,
+            .y = self.y - self.bodyHeight(),
             .width = config.PLAYER_WIDTH,
-            .height = config.PLAYER_HEIGHT,
+            .height = self.bodyHeight(),
         };
     }
 
@@ -609,7 +654,7 @@ pub const Player = struct {
 
     /// Streaks above PM while he dives, and the wave racing out along the ground after.
     fn renderSlam(self: *const Self) void {
-        const accent = config.upgradeColor(.force_push);
+        const accent = config.upgradeColor(.force_stomp);
         if (self.slamming) {
             for ([_]f32{ -9, 0, 9 }, [_]f32{ 22, 34, 22 }) |x, length| {
                 const top = self.y - config.PLAYER_HEIGHT - 8.0;
@@ -902,7 +947,7 @@ test "high jump does not raise the mid-air jump" {
     try std.testing.expectEqual(config.PLAYER_JUMP_IMPULSE * config.AIR_JUMP_MULTIPLIER, player.jump_impulse);
 }
 
-test "a force push dives straight down to one shock wave, and needs the upgrade and some air" {
+test "a force stomp dives straight down to one shock wave, and needs the upgrade and some air" {
     const dt: f32 = 1.0 / 60.0;
     var tilemap = Tilemap.initDefault();
     for (0..config.TILES_X) |x| tilemap.setTile(@intCast(x), 30, .solid);
@@ -914,7 +959,7 @@ test "a force push dives straight down to one shock wave, and needs the upgrade 
     player.handleInput(slam);
     try std.testing.expect(!player.slamming); // no upgrade
 
-    player.installUpgrade(.force_push);
+    player.installUpgrade(.force_stomp);
     player.installUpgrade(.double_jump);
     player.on_ground = true;
     player.handleInput(slam);
@@ -1098,4 +1143,103 @@ test "landing in a walk after jumping from a standstill shows a frame that exist
     player.vx = config.PLAYER_WALK_SPEED;
     player.updatePose(0.01);
     try std.testing.expect(player.spritePose().walk < pm_sprite.CYCLE_FRAMES);
+}
+
+/// Floor along the bottom of an empty level, with a slab two tiles above it from tile 20 to 30.
+fn testLowCeiling() Tilemap {
+    var tilemap = Tilemap.initDefault();
+    for (0..50) |x| tilemap.setTile(@intCast(x), 35, .solid);
+    for (20..30) |x| tilemap.setTile(@intCast(x), 32, .solid);
+    return tilemap;
+}
+
+fn testCrouchStep(player: *Player, tilemap: *const Tilemap, input: controls.FrameInput, seconds: f32) void {
+    const dt: f32 = 1.0 / 60.0;
+    var elapsed: f32 = 0;
+    while (elapsed < seconds) : (elapsed += dt) {
+        player.handleInput(input);
+        player.update(dt, tilemap);
+        player.updatePose(dt);
+    }
+}
+
+test "PM crouches under a low platform, and can't stand or jump until he is out" {
+    const tile: f32 = config.TILE_SIZE;
+    const tilemap = testLowCeiling();
+    var player = Player.init();
+    player.upgrades.add(.double_jump); // mustn't become a way around the low ceiling
+    player.x = 17 * tile;
+    player.y = 35 * tile;
+    player.on_ground = true;
+
+    // Standing, he is stopped at its edge.
+    testCrouchStep(&player, &tilemap, testMoveInput(1, false), 1);
+    try std.testing.expect(player.x + config.PLAYER_WIDTH / 2 <= 20 * tile + 1);
+
+    // Crouching, he goes under, slowly, even with run held.
+    var crouch = testMoveInput(1, true);
+    crouch.crouch_down = true;
+    testCrouchStep(&player, &tilemap, crouch, 1);
+    try std.testing.expect(player.crouching and player.on_ground);
+    try std.testing.expect(player.spritePose() == .crouch_walk);
+    try std.testing.expectEqual(config.PLAYER_CROUCH_SPEED, player.vx);
+    try std.testing.expect(player.x > 21 * tile and player.x < 29 * tile);
+
+    // Letting go, or jumping, leaves him down there.
+    testCrouchStep(&player, &tilemap, testMoveInput(0, false), 0.5);
+    try std.testing.expect(player.crouching);
+    try std.testing.expect(player.spritePose() == .crouch);
+    var jump = testMoveInput(0, false);
+    jump.jump_pressed = true;
+    jump.jump_down = true;
+    testCrouchStep(&player, &tilemap, jump, 0.1);
+    try std.testing.expect(player.crouching and player.on_ground and player.air_jump_ready);
+    try std.testing.expectEqual(35 * tile, player.y);
+
+    // He can still shuffle out the far side, and stands up there by himself.
+    testCrouchStep(&player, &tilemap, testMoveInput(1, false), 2);
+    try std.testing.expect(player.x > 31 * tile);
+    try std.testing.expect(!player.crouching);
+}
+
+test "in the open, PM stands up to jump, and doesn't crouch in mid-air" {
+    const tilemap = testLowCeiling();
+    var player = Player.init();
+    player.x = 100;
+    player.y = 35 * config.TILE_SIZE;
+    player.on_ground = true;
+    var crouch = testMoveInput(0, false);
+    crouch.crouch_down = true;
+    testCrouchStep(&player, &tilemap, crouch, 0.2);
+    try std.testing.expectEqual(config.PLAYER_CROUCH_HEIGHT, player.getRect().height);
+
+    crouch.jump_pressed = true;
+    crouch.jump_down = true;
+    testCrouchStep(&player, &tilemap, crouch, 0.05);
+    try std.testing.expect(!player.on_ground and player.vy < -300);
+    try std.testing.expectEqual(config.PLAYER_HEIGHT, player.getRect().height);
+    crouch.jump_pressed = false;
+    testCrouchStep(&player, &tilemap, crouch, 0.2);
+    try std.testing.expect(!player.crouching);
+    testCrouchStep(&player, &tilemap, crouch, 1);
+    try std.testing.expect(player.crouching and player.on_ground); // down again on landing
+}
+
+test "PM only looks up while standing still" {
+    const tilemap = testLowCeiling();
+    var player = Player.init();
+    player.x = 100;
+    player.y = 35 * config.TILE_SIZE;
+    player.on_ground = true;
+    var look = testMoveInput(0, false);
+    look.look_up_down = true;
+    testCrouchStep(&player, &tilemap, look, 0.2);
+    try std.testing.expect(player.looking_up and player.spritePose() == .look_up);
+    look.crouch_down = true;
+    testCrouchStep(&player, &tilemap, look, 0.1);
+    try std.testing.expect(!player.looking_up and player.spritePose() == .crouch);
+    look.crouch_down = false;
+    look.move_x = 1;
+    testCrouchStep(&player, &tilemap, look, 0.1);
+    try std.testing.expect(!player.looking_up and player.spritePose() == .walk);
 }

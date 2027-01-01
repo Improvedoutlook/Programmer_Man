@@ -21,7 +21,7 @@ Programmer_Man is a retro-style platformer where you play as a programmer naviga
 - **Heisenbugs**: Purple one-eyed bugs on Levels 5 and 6 that vanish while you look at them and creep up on you when you turn your back
 - **Power stomp**: Landing on a bug at high fall speed triggers a screen shake and double points; stomping two bugs at once doubles the bounce
 - **Server Room dual objective**: each level's background lights flicker chaotically until you find the level's door, enter the Server Room, and run the optimizing script — squashing all bugs *and* optimizing the system are both required before the PR terminal activates
-- **Upgrade disks**: each level hides one floppy disk; carry it to the Server Room and install it to gain a new ability for the rest of the run — High Jump, an Extra Hit Point, Hack, Double Jump, Force Push, and Cooldown
+- **Upgrade disks**: each level hides one floppy disk; carry it to the Server Room and install it to gain a new ability for the rest of the run — High Jump, an Extra Hit Point, Hack, Double Jump, Force Stomp, and Cooldown
 - **Hot spots**: Worn-out places on Level 6's platforms that crackle, then burst. Wait for the quiet part of the beat and go past
 - **Heat**: Level 6 is overheating, which slowly drains your battery until you install Cooldown
 - **Moving platforms**: Horizontal and vertical platforms that carry the player
@@ -43,24 +43,26 @@ Programmer_Man is a retro-style platformer where you play as a programmer naviga
 | Move Right | `D` or `→` (Right Arrow) | D-pad / left stick | Hold and swipe right |
 | Jump | `Space`, `W`, or `↑` (Up Arrow) | `A` / Cross | Tap anywhere |
 | Double Jump (upgrade) | Jump again in mid-air | Jump again in mid-air | Tap again in mid-air |
+| Crouch | Hold `S` or `↓` | D-pad or left stick down | Swipe down and hold |
+| Look up | Hold `L` | D-pad or left stick up | Swipe up and hold |
 | Hack (upgrade) | `Q` or `H` | `Y` / Triangle | Tap the highlighted platform |
-| Force Push (upgrade) | `S` or `↓` in mid-air | `B` / Circle or D-pad down in mid-air | Swipe down in mid-air |
+| Force Stomp (upgrade) | `S` or `↓` in mid-air | `B` / Circle or D-pad down in mid-air | Swipe down in mid-air |
 | Run | Hold `Shift` + a direction | Hold `X` / Square + a direction | Swipe further out from where your thumb landed |
 | Confirm (doors, terminals, submit PR) | `Enter` or `E` | `X` / Square | Tap anywhere |
 | Pause | `P` or `Escape` | Start | ❚❚ button (top-right) |
-| Level select (while paused) | `Enter` or `E`, or click the button | `X` / Square | LEVEL SELECT button |
-| Choose a level | `↑` / `↓` and `Enter`, or the mouse; `Escape` goes back | D-pad / left stick and `A` / Cross; `B` / Circle goes back | Tap a level |
+| Level select (while paused) | `Enter` or `E`; or scroll down to the button and confirm, or click it | `X` / Square; or scroll down to the button and press `A` / Cross | LEVEL SELECT button |
+| Choose a level | `↑` / `↓` and `Enter`, or the mouse; `Escape`, or BACK below the last level, goes back | D-pad / left stick and `A` / Cross; `B` / Circle goes back | Tap a level |
 | Try again (after game over) | `R` | `X` / Square | Tap anywhere / TRY AGAIN button |
 | Speed up the credits | Hold `Space`, `W`, or `↑` | Hold `A` / Cross | Hold anywhere |
 
-Double Jump, Hack, and Force Push only work once their [upgrade](#upgrades) is installed. In
+Double Jump, Hack, and Force Stomp only work once their [upgrade](#upgrades) is installed. In
 the browser, `F` toggles fullscreen.
 
 The controls are also listed **in the game**: press pause (`P` / `Escape` / Start, or the
 ❚❚ button on touch) and the pause screen shows a scrollable **CONTROLS** list,
 built from `controls.reference_entries`. The only other places that name a control
 are prompts for what you can do right there: "Press ..." hints at doors, terminals
-and menus, and the Server Room's upgrade kiosk, which shows the Hack or Force Push
+and menus, and the Server Room's upgrade kiosk, which shows the Hack or Force Stomp
 control when you install it. There is no controls legend during play or on the web page around
 the canvas, so the controls never cover the game.
 
@@ -70,6 +72,14 @@ you press jump while he is already running — adds a little extra lift, enough 
 clear a gap or a ledge a walking jump can't. Every jump you need to finish a
 level can be made at a walk; the one thing that asks for a running jump is Level
 1's optional disk.
+
+**Crouching.** Hold a direction as well to shuffle along, slowly. Crouched,
+Programmer_Man fits through gaps two tiles high, such as the one under the ledge by
+Level 1's Server Room. He stays down until there is room to stand, and can't jump until
+then either.
+
+**Looking up.** Works while he stands still. The camera rises to show more of what is
+above, except on the lowest floor of a level, where he would drop off the screen.
 
 **Momentum.** Programmer_Man takes a moment to get up to speed, slides to a stop,
 and skids before reversing. The faster he is going, the further he slides: under
@@ -181,7 +191,7 @@ behaviours, so no two play the same:
 The **heisenbug** changes when it is observed. While Programmer_Man faces it, it
 freezes and phases out: you pass right through each other, so it can neither hurt you
 nor be stomped. Turn your back and it turns solid and creeps toward you. Let it come,
-then hop straight up and land on it. Hack and Force Push hit it either way.
+then hop straight up and land on it. Hack and Force Stomp hit it either way.
 
 ### Heat and hot spots
 
@@ -211,7 +221,7 @@ Server Room, and insert it at the upgrade kiosk.
 | 2 | `EXTRA_HP.DLL` | A 4th hit point, plus a full heal when installed |
 | 3 | `HACK.SH` | Hack a marked platform to launch every bug on it off the screen |
 | 4 | `DOUBLE_JUMP.BIN` | One extra jump in mid-air, refreshed by landing or stomping |
-| 5 | `FORCE_PUSH.SH` | Slam straight down from mid-air: any bug you land on takes a power stomp, and a shock wave stomps every bug within 5 tiles on that floor |
+| 5 | `FORCE_STOMP.SH` | Slam straight down from mid-air: any bug you land on takes a power stomp, and a shock wave stomps every bug within 5 tiles on that floor |
 | 6 | `COOLDOWN.EXE` | Heat no longer drains your battery. It always works; there is no button to press |
 
 - Disks are optional: every level can be finished without them.
@@ -407,7 +417,7 @@ static host:
 - ✅ Three enemy species: red bugs (1 stomp), armored green beetles (2 stomps), and heisenbugs (untouchable while observed)
 - ✅ Tile-based AABB collision and collision resolution
 - ✅ Stomp mechanic, bounce, and scoring (+100 per bug, +200 per beetle, +300 per heisenbug)
-- ✅ Upgrade disks (`upgrades.zig`) — High Jump, Extra Hit Point, Hack, Double Jump, Force Push, and Cooldown, found in the levels and installed at the Server Room kiosk
+- ✅ Upgrade disks (`upgrades.zig`) — High Jump, Extra Hit Point, Hack, Double Jump, Force Stomp, and Cooldown, found in the levels and installed at the Server Room kiosk
 - ✅ Hackable platforms (`hack.zig`) on Levels 3 to 6 — targeting, charge, launch, and cooldown
 - ✅ Lives, health, respawn, and invincibility frames
 - ✅ HUD (score, lives, health/status, game over UI)
@@ -424,7 +434,7 @@ static host:
 - ✅ End-credits roll with dedicated music
 - ✅ Centralized input handling (`controls.zig`) — keyboard, XInput gamepad, and raw GLFW fallback for unmapped controllers (desktop)
 - ✅ Browser gamepad support (Web Gamepad API; the desktop-only raw GLFW joystick path is compiled out on the web target)
-- ✅ Gesture touch controls (`touch.zig`) for tablets/phones — tap to jump, hold-and-swipe left/right to move and further to run (multitouch), tap a highlighted platform to hack, swipe down to Force Push, a small pause button, and tap-to-confirm on menus; web-only and zero-cost on native
+- ✅ Gesture touch controls (`touch.zig`) for tablets/phones — tap to jump, hold-and-swipe left/right to move and further to run (multitouch), tap a highlighted platform to hack, swipe down to Force Stomp, a small pause button, and tap-to-confirm on menus; web-only and zero-cost on native
 
 ## Project Structure
 
@@ -523,7 +533,7 @@ tile-based-raylib-game/
 
 - [ ] Expand sprite coverage and animations (enemies, tiles, VFX)
 - [ ] More levels with progressive difficulty (beyond the included 6)
-- [x] Permanent upgrades (High Jump, Extra Hit Point, Hack, Double Jump, Force Push, Cooldown)
+- [x] Permanent upgrades (High Jump, Extra Hit Point, Hack, Double Jump, Force Stomp, Cooldown)
 - [ ] Temporary power-ups (speed boost, shield, etc.)
 - [ ] Save/load system
 - [ ] High score tracking and leaderboards

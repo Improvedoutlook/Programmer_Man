@@ -11,7 +11,7 @@ pub const Upgrade = enum {
     extra_hp,
     hack,
     double_jump,
-    force_push,
+    force_stomp,
     cooldown,
 
     /// Name shown on the disk and in the Server Room. ASCII only: the default
@@ -22,7 +22,7 @@ pub const Upgrade = enum {
             .extra_hp => "EXTRA_HP.DLL",
             .hack => "HACK.SH",
             .double_jump => "DOUBLE_JUMP.BIN",
-            .force_push => "FORCE_PUSH.SH",
+            .force_stomp => "FORCE_STOMP.SH",
             .cooldown => "COOLDOWN.EXE",
         };
     }
@@ -33,7 +33,7 @@ pub const Upgrade = enum {
             .extra_hp => "One extra hit point",
             .hack => "Launch bugs off marked platforms",
             .double_jump => "Jump again in mid-air",
-            .force_push => "Slam down and shake the bugs nearby",
+            .force_stomp => "Slam down and shake the bugs nearby",
             .cooldown => "Heat no longer drains your battery",
         };
     }

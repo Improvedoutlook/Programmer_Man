@@ -25,6 +25,8 @@ pub const Action = enum {
     restart,
     hack,
     slam,
+    crouch,
+    look_up,
 };
 
 /// Input for menus, kept apart from the gameplay bindings (Up is a jump in play).
@@ -48,6 +50,8 @@ pub const FrameInput = struct {
     restart_pressed: bool,
     hack_pressed: bool,
     slam_pressed: bool,
+    crouch_down: bool = false,
+    look_up_down: bool = false,
     has_gamepad: bool,
     gamepad_name: ?[:0]const u8,
 };
@@ -67,6 +71,9 @@ const restart_keys = [_]rl.KeyboardKey{.r};
 // Not F: the web page uses it for fullscreen.
 const hack_keys = [_]rl.KeyboardKey{ .q, .h };
 const slam_keys = [_]rl.KeyboardKey{ .s, .down };
+// Shared with the slam, which only happens in mid-air; crouching only on the ground.
+const crouch_keys = [_]rl.KeyboardKey{ .s, .down };
+const look_up_keys = [_]rl.KeyboardKey{.l}; // Up and W are a jump
 
 const move_left_buttons = [_]rl.GamepadButton{.left_face_left};
 const move_right_buttons = [_]rl.GamepadButton{.left_face_right};
@@ -81,6 +88,8 @@ const pause_buttons = [_]rl.GamepadButton{.middle_right};
 const restart_buttons = [_]rl.GamepadButton{.right_face_left};
 const hack_buttons = [_]rl.GamepadButton{.right_face_up};
 const slam_buttons = [_]rl.GamepadButton{ .right_face_right, .left_face_down };
+const crouch_buttons = [_]rl.GamepadButton{.left_face_down};
+const look_up_buttons = [_]rl.GamepadButton{.left_face_up};
 const supplemental_gamepad_mappings = @embedFile("gamecontrollerdb.txt");
 
 var initialized = false;
@@ -106,6 +115,7 @@ var raw_btn_prev = [_]u8{0} ** 32;
 var raw_hat_cur: u8 = 0;
 var raw_hat_prev: u8 = 0;
 var raw_axis_lx: f32 = 0.0;
+var raw_axis_ly: f32 = 0.0;
 
 // True when the active gamepad has no SDL mapping and needs raw input.
 var use_raw_fallback: bool = false;
@@ -153,9 +163,11 @@ pub fn poll() FrameInput {
             raw_hat_prev = raw_hat_cur;
             raw_hat_cur = 0;
             raw_axis_lx = 0.0;
+            raw_axis_ly = 0.0;
         }
     }
 
+    const stick_y = readStickY(gamepad);
     var input = FrameInput{
         .move_x = readMoveAxis(gamepad),
         .jump_pressed = isActionPressed(.jump, gamepad),
@@ -166,6 +178,8 @@ pub fn poll() FrameInput {
         .restart_pressed = isActionPressed(.restart, gamepad),
         .hack_pressed = isActionPressed(.hack, gamepad),
         .slam_pressed = isActionPressed(.slam, gamepad),
+        .crouch_down = isActionDown(.crouch, gamepad) or stick_y > config.GAMEPAD_STICK_VERTICAL,
+        .look_up_down = isActionDown(.look_up, gamepad) or stick_y < -config.GAMEPAD_STICK_VERTICAL,
         .has_gamepad = gamepad != null,
         .gamepad_name = if (gamepad) |info| info.name else null,
     };
@@ -189,6 +203,8 @@ pub fn poll() FrameInput {
         if (touch.isPausePressed()) input.pause_pressed = true;
         if (touch.isHackPressed()) input.hack_pressed = true;
         if (touch.isSlamPressed()) input.slam_pressed = true;
+        if (touch.isCrouchDown()) input.crouch_down = true;
+        if (touch.isLookUpDown()) input.look_up_down = true;
     }
 
     return input;
@@ -290,6 +306,8 @@ pub fn getActionPrompt(action: Action, has_gamepad: bool) [:0]const u8 {
         .restart => if (has_gamepad) "R or X / Square" else "R",
         .hack => if (has_gamepad) "Q, H, or Y / Triangle" else "Q or H",
         .slam => if (has_gamepad) "S, Down, or B / Circle" else "S or Down",
+        .crouch => if (has_gamepad) "S, Down, or d-pad down" else "S or Down",
+        .look_up => if (has_gamepad) "L or d-pad up" else "L",
         .move_left, .move_right => if (has_gamepad) "A, D, arrows, d-pad, or left stick" else "A, D, or arrows",
     };
 }
@@ -326,8 +344,10 @@ const shared_reference = [_]ReferenceEntry{
     .{ .row = .{ .label = "Jump", .keyboard = "Space / W / Up", .pad = "A / Cross" } },
     .{ .row = .{ .label = "Double Jump", .keyboard = "jump again in mid-air", .pad = "A / Cross again" } },
     .{ .row = .{ .label = "Run", .keyboard = "hold Shift", .pad = "hold X / Square" } },
+    .{ .row = .{ .label = "Crouch", .keyboard = "hold S / Down", .pad = "D-pad or stick down" } },
+    .{ .row = .{ .label = "Look up", .keyboard = "hold L", .pad = "D-pad or stick up" } },
     .{ .row = .{ .label = "Hack", .keyboard = "Q / H", .pad = "Y / Triangle" } },
-    .{ .row = .{ .label = "Force Push", .keyboard = "S / Down in mid-air", .pad = "B / Circle or d-pad" } },
+    .{ .row = .{ .label = "Force Stomp", .keyboard = "S / Down in mid-air", .pad = "B / Circle or d-pad" } },
     .{ .row = .{ .label = "Confirm", .keyboard = "Enter / E", .pad = "X / Square" } },
     .{ .row = .{ .label = "Pause", .keyboard = "Esc / P", .pad = "Start" } },
     .{ .row = .{ .label = "Level select", .keyboard = "Enter / E while paused", .pad = "X / Square" } },
@@ -335,10 +355,11 @@ const shared_reference = [_]ReferenceEntry{
     .{ .row = .{ .label = "Speed up credits", .keyboard = "hold Space / W / Up", .pad = "hold A / Cross" } },
     .{ .gap = 8 },
     .{ .note = "Hold the run key with a direction to sprint." },
+    .{ .note = "Move while crouching to fit under low platforms." },
     .{ .note = "Confirm opens the Server Room door and submits the PR at the terminal." },
     .{ .note = "Hack launches the bugs off a marked platform. Needs the Level 3 upgrade." },
     .{ .note = "Double Jump needs the Level 4 upgrade." },
-    .{ .note = "Force Push slams down and shakes nearby bugs. Needs the Level 5 upgrade." },
+    .{ .note = "Force Stomp slams down and shakes nearby bugs. Needs the Level 5 upgrade." },
 };
 
 const web_reference = [_]ReferenceEntry{
@@ -348,8 +369,10 @@ const web_reference = [_]ReferenceEntry{
     .{ .row = .{ .label = "Double Jump", .keyboard = "tap again in mid-air", .pad = "" } },
     .{ .row = .{ .label = "Move", .keyboard = "hold and swipe left or right", .pad = "" } },
     .{ .row = .{ .label = "Run", .keyboard = "swipe further out", .pad = "" } },
+    .{ .row = .{ .label = "Crouch", .keyboard = "swipe down and hold", .pad = "" } },
+    .{ .row = .{ .label = "Look up", .keyboard = "swipe up and hold", .pad = "" } },
     .{ .row = .{ .label = "Hack", .keyboard = "tap the highlighted platform", .pad = "" } },
-    .{ .row = .{ .label = "Force Push", .keyboard = "swipe down in mid-air", .pad = "" } },
+    .{ .row = .{ .label = "Force Stomp", .keyboard = "swipe down in mid-air", .pad = "" } },
     .{ .row = .{ .label = "Pause", .keyboard = "tap the top-right button", .pad = "" } },
     .{ .row = .{ .label = "Speed up credits", .keyboard = "hold anywhere", .pad = "" } },
     .{ .gap = 12 },
@@ -372,8 +395,8 @@ pub fn menuScrollDelta(dt: f32) f32 {
     const key_rate: f32 = 520; // pixels per second while held
     var delta: f32 = 0;
 
-    if (rl.isKeyDown(.down)) delta += key_rate * dt;
-    if (rl.isKeyDown(.up)) delta -= key_rate * dt;
+    if (rl.isKeyDown(.down) or rl.isKeyDown(.s)) delta += key_rate * dt;
+    if (rl.isKeyDown(.up) or rl.isKeyDown(.w)) delta -= key_rate * dt;
     if (rl.isKeyPressed(.page_down)) delta += 200;
     if (rl.isKeyPressed(.page_up)) delta -= 200;
 
@@ -384,6 +407,11 @@ pub fn menuScrollDelta(dt: f32) f32 {
     // re-scanning (getActiveGamepad has connect-grace side effects).
     if (last_gamepad_state and last_gamepad_index >= 0 and gamepad_connect_grace == 0) {
         var axis = rl.getGamepadAxisMovement(last_gamepad_index, .left_y);
+        if (use_raw_fallback) {
+            if (@abs(raw_axis_ly) > @abs(axis)) axis = raw_axis_ly;
+            if (raw_hat_cur & RAW_HAT_DOWN != 0) axis = 1;
+            if (raw_hat_cur & RAW_HAT_UP != 0) axis = -1;
+        }
         if (@abs(axis) < config.GAMEPAD_AXIS_DEADZONE) axis = 0;
         delta += axis * key_rate * dt;
         if (rl.isGamepadButtonDown(last_gamepad_index, .left_face_down)) delta += key_rate * dt;
@@ -425,6 +453,14 @@ fn readMoveAxis(gamepad: ?GamepadInfo) f32 {
     if (move_input > 1.0) return 1.0;
     if (move_input < -1.0) return -1.0;
     return move_input;
+}
+
+/// How far down the left stick is pushed, -1 to 1.
+fn readStickY(gamepad: ?GamepadInfo) f32 {
+    const info = gamepad orelse return 0;
+    if (gamepad_connect_grace != 0) return 0;
+    const axis = rl.getGamepadAxisMovement(info.index, .left_y);
+    return if (use_raw_fallback and @abs(raw_axis_ly) > @abs(axis)) raw_axis_ly else axis;
 }
 
 fn isActionPressed(action: Action, gamepad: ?GamepadInfo) bool {
@@ -476,6 +512,8 @@ fn getBinding(action: Action) ButtonBinding {
         .restart => .{ .keys = restart_keys[0..], .buttons = restart_buttons[0..] },
         .hack => .{ .keys = hack_keys[0..], .buttons = hack_buttons[0..] },
         .slam => .{ .keys = slam_keys[0..], .buttons = slam_buttons[0..] },
+        .crouch => .{ .keys = crouch_keys[0..], .buttons = crouch_buttons[0..] },
+        .look_up => .{ .keys = look_up_keys[0..], .buttons = look_up_buttons[0..] },
     };
 }
 
@@ -503,6 +541,7 @@ fn updateRawJoystickState(index: i32) void {
     var axis_count: i32 = 0;
     if (glfwGetJoystickAxes(index, &axis_count)) |axes| {
         if (axis_count > 0) raw_axis_lx = axes[0];
+        if (axis_count > 1) raw_axis_ly = axes[1];
     }
 }
 
@@ -533,7 +572,7 @@ fn getRawButton(action: Action) ?usize {
         .pause => RAW_START,
         .hack => RAW_Y,
         .slam => RAW_B,
-        .move_left, .move_right => null,
+        .move_left, .move_right, .crouch, .look_up => null,
     };
 }
 
@@ -541,7 +580,8 @@ fn getRawHat(action: Action) ?u8 {
     return switch (action) {
         .move_left => RAW_HAT_LEFT,
         .move_right => RAW_HAT_RIGHT,
-        .slam => RAW_HAT_DOWN,
+        .slam, .crouch => RAW_HAT_DOWN,
+        .look_up => RAW_HAT_UP,
         else => null,
     };
 }
@@ -664,7 +704,7 @@ test "controls reference documents every gameplay action, with no blank cells" {
                 if (std.mem.eql(u8, row.label, "Pause")) seen_pause = true;
                 if (std.mem.eql(u8, row.label, "Restart")) seen_restart = true;
                 if (std.mem.eql(u8, row.label, "Hack")) seen_hack = true;
-                if (std.mem.eql(u8, row.label, "Force Push")) seen_slam = true;
+                if (std.mem.eql(u8, row.label, "Force Stomp")) seen_slam = true;
             },
             .section => |label| try std.testing.expect(label.len > 0),
             .note => |note| try std.testing.expect(note.len > 0),

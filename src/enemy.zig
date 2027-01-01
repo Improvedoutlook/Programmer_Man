@@ -36,13 +36,14 @@ pub const BugState = enum {
 pub const Watcher = struct {
     x: f32,
     y: f32,
+    height: f32 = config.PLAYER_HEIGHT,
     facing_right: bool = true,
 
     /// Far from every level, so nothing reacts to him.
     pub const nowhere = Watcher{ .x = -10000, .y = -10000 };
 
     pub fn of(player: *const Player) Watcher {
-        return .{ .x = player.x, .y = player.y, .facing_right = player.facing_right };
+        return .{ .x = player.x, .y = player.y, .height = player.bodyHeight(), .facing_right = player.facing_right };
     }
 };
 
@@ -379,7 +380,7 @@ pub const Bug = struct {
 
     fn touches(self: *const Self, watcher: Watcher) bool {
         return @abs(self.x - watcher.x) < (self.width() + config.PLAYER_WIDTH) / 2 and
-            self.y - self.height() < watcher.y and watcher.y - config.PLAYER_HEIGHT < self.y;
+            self.y - self.height() < watcher.y and watcher.y - watcher.height < self.y;
     }
 
     /// Phase in or out, and pick a speed. Returns whether it is creeping up on PM.
@@ -726,7 +727,7 @@ pub const BugManager = struct {
         }
     }
 
-    /// The Force Push shock wave, spreading along the ground from PM's feet. It hits like
+    /// The Force Stomp shock wave, spreading along the ground from PM's feet. It hits like
     /// an ordinary stomp, but phasing out is no defense. Returns the points scored.
     pub fn shockwave(self: *Self, x: f32, y: f32) i32 {
         var points: i32 = 0;

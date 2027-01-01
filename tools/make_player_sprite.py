@@ -14,6 +14,10 @@ which has to agree with this layout:
     row 1  walk, 8 frames
     row 2  run, 8 frames
     row 3  rise, apex, fall, skid, then thumbs up x3: raising, up, up with a wink
+    row 4  crouched walk, 8 frames
+    row 5  crouched x4, then looking up x4: each 3 of breathing in, then a blink
+
+Crouched frames must stay under CROUCH_TOP, or his head goes through low ceilings.
 
 Needs Pillow.
 """
@@ -30,6 +34,7 @@ FRAME = 80
 COLUMNS = 8
 GROUND = 77.0
 HIP_X = 38.0
+CROUCH_TOP = 29  # two tiles above GROUND: 32 world pixels at the camera's 1.5 zoom
 OUT = Path(__file__).resolve().parent.parent / "assets" / "sprites" / "player.png"
 
 THIGH, SHIN, UPPER_ARM, FOREARM = 14.5, 14.5, 10.5, 10.0
@@ -271,7 +276,52 @@ def cycle(legs, arm_swing, elbow, lean, lift, hair):
 
 def idle():
     stand = {"near_leg": (-9, 3, 0), "far_leg": (13, 8, 0), "near_arm": (-14, 24), "far_arm": (4, 14), "head": 0}
-    return [dict(stand, breath=0), dict(stand, breath=0.5), dict(stand, breath=1), dict(stand, breath=0, blink=True)]
+    return breathing(stand)
+
+
+def breathing(pose):
+    return [dict(pose, breath=0), dict(pose, breath=0.5), dict(pose, breath=1), dict(pose, breath=0, blink=True)]
+
+
+CROUCH = {"lean": 50, "head": 8, "shift": -7}
+CROUCH_HIP = 13.5  # how high his hips stay above the ground
+CROUCH_ANKLE = 4.4  # an ankle's height when its boot is flat
+
+
+def crouched_arms(swing):
+    """Elbows bent and fists up at his chest. `swing` rocks them a little, one against the other."""
+    return {"near_arm": (-32 - 11 * swing, 138 - 3 * swing), "far_arm": (-12 + 11 * swing, 124 + 3 * swing)}
+
+
+def crouched():
+    """Down on his near knee, with the far foot planted in front."""
+    poses = breathing(dict(CROUCH, near_leg=(51, 162, -58), far_leg=(113, 122, 0)))
+    return [dict(pose, **crouched_arms(0.5 * pose["breath"] - 0.25)) for pose in poses]
+
+
+def leg_to(x, height):
+    """Bend a leg to put its ankle `x` ahead of his hip and `height` above the ground, boot level."""
+    down = CROUCH_HIP - height
+    reach = math.hypot(x, down)
+    bend = math.degrees(math.acos(reach / 2 / THIGH))  # thigh and shin are the same length
+    return (math.degrees(math.atan2(x, down)) + bend, 2 * bend, 0)
+
+
+def crouched_walk():
+    def leg(phase):
+        # The foot slides back along the ground for half the cycle, then lifts forward.
+        turn = phase / 8 * 2 * math.pi
+        return leg_to(4.5 + 7.5 * math.cos(turn), CROUCH_ANKLE + 3.5 * max(0, -math.sin(turn)))
+    poses = []
+    for i in range(8):
+        swing = math.cos(i / 8 * 2 * math.pi)
+        poses.append(dict(CROUCH, near_leg=leg(i), far_leg=leg(i + 4), hair=0.3 + 0.3 * abs(swing), **crouched_arms(swing)))
+    return poses
+
+
+def looking_up():
+    return breathing({"near_leg": (-9, 3, 0), "far_leg": (13, 8, 0), "near_arm": (-20, 18), "far_arm": (0, 12),
+                      "lean": -5, "head": -32})
 
 
 ROWS = [
@@ -285,6 +335,8 @@ ROWS = [
         {"near_leg": (-40, 8, 0), "far_leg": (44, 74, 0), "near_arm": (-62, 34), "far_arm": (62, 40), "lean": 16, "shift": 5, "hair": 1.4},
         thumbs_up(0.45, wink=False), thumbs_up(1, wink=False), thumbs_up(1, wink=True),
     ],
+    crouched_walk(),
+    crouched() + looking_up(),
 ]
 
 
@@ -296,6 +348,8 @@ def main():
             box = frame.getbbox()
             if box[0] == 0 or box[1] == 0 or box[2] == FRAME or box[3] == FRAME:
                 raise SystemExit(f"row {row} frame {col} is cut off by its frame: {box}")
+            if (row == 4 or (row == 5 and col < 4)) and box[1] < CROUCH_TOP:
+                raise SystemExit(f"row {row} frame {col} is too tall for a crouch: {box}")
             sheet.paste(frame, (col * FRAME, row * FRAME))
             if "--preview" in sys.argv:
                 print(row, col, box)

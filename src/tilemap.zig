@@ -1328,7 +1328,7 @@ test "every shipped level has its disk resting on a platform" {
         .{ .path = "assets/data/level2.json", .upgrade = .extra_hp },
         .{ .path = "assets/data/level3.json", .upgrade = .hack },
         .{ .path = "assets/data/level4.json", .upgrade = .double_jump },
-        .{ .path = "assets/data/level5.json", .upgrade = .force_push },
+        .{ .path = "assets/data/level5.json", .upgrade = .force_stomp },
         .{ .path = "assets/data/level6.json", .upgrade = .cooldown },
     };
     for (expected) |level| {

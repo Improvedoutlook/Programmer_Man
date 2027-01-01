@@ -7,7 +7,9 @@
 //!   * Hold & swipe left  -> walk left  (for as long as the finger stays left)
 //!   * Hold & swipe right -> walk right
 //!   * ...push the swipe further out -> run (the modifier the pad puts on X)
-//!   * Swipe down in mid-air -> slam (needs the Force Push upgrade)
+//!   * Swipe down in mid-air -> slam (needs the Force Stomp upgrade)
+//!   * Swipe down & hold  -> crouch; drag sideways from there to move while crouched
+//!   * Swipe up & hold    -> look up
 //!   * Tap the highlighted platform  -> hack it (needs the hack upgrade)
 //!
 //! Movement is a "relative joystick": each finger remembers where it first
@@ -69,7 +71,7 @@ const resume_rect = rl.Rectangle{ .x = GW / 2 - 90, .y = GH - 62, .width = 180, 
 
 // --- Per-finger tracking ----------------------------------------------------
 // `scroll` and `resume_btn` only occur while the pause menu is up.
-const Kind = enum { pending, move, pause, hack, slam, scroll, resume_btn };
+const Kind = enum { pending, move, pause, hack, down, up, scroll, resume_btn };
 
 const Tracked = struct {
     id: i32 = -1,
@@ -96,6 +98,8 @@ var jump_hold_timer: f32 = 0; // > 0 => report jump as held (full-height jumps)
 var pause_pressed: bool = false; // rising edge: a finger landed on the pause button
 var hack_pressed: bool = false; // rising edge: a finger landed on the hack target
 var slam_pressed: bool = false; // rising edge: a finger swiped down
+var crouch_held: bool = false; // a finger that swiped down is still on the screen
+var look_up_held: bool = false; // ...likewise up
 var pause_active: bool = false; // a finger is currently on the pause button (for highlight)
 var resume_active: bool = false; // ...likewise for the pause menu's RESUME button
 var fresh_tap_at: Vec = .{ .x = 0, .y = 0 }; // where the newest finger landed
@@ -130,6 +134,10 @@ fn kindForNewFinger(p: Vec, paused: bool, target: ?rl.Rectangle) Kind {
 /// Whether a finger that has travelled this far is swiping down rather than sideways.
 fn swipesDown(dx: f32, dy: f32) bool {
     return dy > move_deadzone and dy > @abs(dx);
+}
+
+fn swipesUp(dx: f32, dy: f32) bool {
+    return swipesDown(dx, -dy);
 }
 
 fn findTracked(id: i32) ?*Tracked {
@@ -211,6 +219,8 @@ pub fn update() void {
     left_held = false;
     right_held = false;
     run_held = false;
+    crouch_held = false;
+    look_up_held = false;
     pause_active = false;
     resume_active = false;
 
@@ -234,11 +244,21 @@ pub fn update() void {
         }
 
         const dx = t.last.x - t.start.x;
-        if (t.kind == .pending and swipesDown(dx, t.last.y - t.start.y)) {
-            t.kind = .slam;
+        const dy = t.last.y - t.start.y;
+        if (t.kind == .pending and swipesDown(dx, dy)) {
+            t.kind = .down;
             slam_pressed = true;
         }
-        if (t.kind == .pending and @abs(dx) > move_deadzone) {
+        if (t.kind == .pending and swipesUp(dx, dy)) t.kind = .up;
+        if (t.kind == .down) {
+            crouch_held = true;
+            if (dx < -move_deadzone) left_held = true;
+            if (dx > move_deadzone) right_held = true;
+        }
+        if (t.kind == .up) look_up_held = true;
+        // A swipe up that turns sideways is a move after all.
+        const undecided = t.kind == .pending or (t.kind == .up and !swipesUp(dx, dy));
+        if (undecided and @abs(dx) > move_deadzone) {
             t.kind = .move;
             has_interacted = true;
         }
@@ -294,6 +314,16 @@ pub fn isHackPressed() bool {
 /// True on the frame a finger's swipe turns out to be a downward one.
 pub fn isSlamPressed() bool {
     return is_web and slam_pressed;
+}
+
+/// True while a finger that swiped down stays on the screen.
+pub fn isCrouchDown() bool {
+    return is_web and crouch_held;
+}
+
+/// True while a finger that swiped up stays on the screen.
+pub fn isLookUpDown() bool {
+    return is_web and look_up_held;
 }
 
 /// Pixels a finger dragged vertically this frame while the pause menu is up

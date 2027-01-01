@@ -8,7 +8,7 @@
         "hackable": "optional platform flag; with the hack upgrade PM can launch the bugs on it; put bugs on every one",
         "server_door": "1x2-tile Server Room door; top-left tile coords; base must rest on a platform",
         "coffee": "optional cups that refill one hit point; x/y is the tile one occupies, so its platform is at y + 1; put them somewhere high and out of the way",
-        "disk": "optional floppy disk; x/y is the tile it occupies, so its platform is at y + 1; upgrade is high_jump, extra_hp, hack, double_jump or force_push; needs a server_door",
+        "disk": "optional floppy disk; x/y is the tile it occupies, so its platform is at y + 1; upgrade is high_jump, extra_hp, hack, double_jump or force_stomp; needs a server_door",
         "route": "right to left: start deck, two pillars, down the shaft, through the spark tunnel, up out of the arena, over the pit, across the merge lanes, up the lift to the high deck, down the bisect shaft, and over the last gap to the first commit. Every step is climbable without upgrades, both ways."
     },
     "name": "The Rollback",
@@ -18,7 +18,7 @@
     "spawn": { "x": 296, "y": 14 },
     "terminal": { "x": 2, "y": 38 },
     "server_door": { "x": 210, "y": 44 },
-    "disk": { "x": 237, "y": 16, "upgrade": "force_push" },
+    "disk": { "x": 237, "y": 16, "upgrade": "force_stomp" },
     "coffee": [{ "x": 243, "y": 12 }, { "x": 186, "y": 23 }, { "x": 141, "y": 18 },
         { "x": 93, "y": 13 }, { "x": 45, "y": 18 }, { "x": 9, "y": 32 }],
     "music": "mink_pohawk",
